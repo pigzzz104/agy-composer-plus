@@ -62,10 +62,19 @@ agy
 
 ## 步骤 2：安装插件
 
-将本仓库放置到 Antigravity 全局插件目录并启用：
+将本仓库克隆到 Antigravity 全局插件目录并启用：
 
-- macOS 与 Linux：`~/.gemini/config/plugins/agy-composer-plus`
-- Windows：`%USERPROFILE%\.gemini\config\plugins\agy-composer-plus`
+### macOS 与 Linux
+
+```bash
+git clone https://github.com/pigzzz104/agy-composer-plus.git ~/.gemini/config/plugins/agy-composer-plus
+```
+
+### Windows PowerShell
+
+```powershell
+git clone https://github.com/pigzzz104/agy-composer-plus.git "$env:USERPROFILE\.gemini\config\plugins\agy-composer-plus"
+```
 
 ## 步骤 3：配置 CDP 调试启动器并重启
 
