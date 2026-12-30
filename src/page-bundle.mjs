@@ -1,4 +1,4 @@
-export const BUNDLE_VERSION = '1.5.0';
+export const BUNDLE_VERSION = '1.5.1';
 
 const PAGE_CSS = `
 :root,
@@ -62,9 +62,22 @@ const PAGE_CSS = `
   --agy-cp-stale-border: color-mix(in oklab, #fbbf24 48%, var(--agy-cp-border));
   --agy-cp-stale-fg: color-mix(in oklab, #fcd34d 86%, var(--agy-cp-fg));
 }
+[data-agy-cp="bar-stack"] {
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  box-sizing: border-box;
+  position: relative;
+  z-index: 12;
+  flex: 0 0 auto;
+}
+[data-agy-cp="bar-stack"][data-has-visible="1"] {
+  display: flex;
+}
 [data-agy-cp="progress-bar"] {
-  position: fixed;
-  z-index: 25;
+  position: relative;
+  width: 100%;
   display: none;
   align-items: center;
   justify-content: space-between;
@@ -86,8 +99,8 @@ const PAGE_CSS = `
   transition: border-color 180ms ease, color 180ms ease, background-color 180ms ease;
 }
 [data-agy-cp="action-banner"] {
-  position: fixed;
-  z-index: 26;
+  position: relative;
+  width: 100%;
   display: none;
   align-items: center;
   justify-content: space-between;
@@ -209,6 +222,11 @@ const PAGE_CSS = `
   font-weight: 600;
   color: var(--agy-cp-accent);
   background: var(--agy-cp-accent-soft);
+}
+.agy-cp-rate-pill[data-kind="waiting"] {
+  color: var(--agy-cp-muted);
+  background: var(--agy-cp-track);
+  font-weight: 500;
 }
 .agy-cp-elapsed {
   font-size: 11.5px;
@@ -583,9 +601,12 @@ export function buildInjectionExpression({
     let activeToolbar = null;
     let activeSplit = null;
     let activeMenu = null;
+    let activeBarStack = null;
+    let activeBarHost = null;
     let activeProgressBar = null;
     let activeActionBanner = null;
     let activeGhostEl = null;
+    let menuResizeObserver = null;
     let cachedMainViewport = null;
     let domDirty = true;
     let lastDomScanResult = null;
@@ -753,6 +774,32 @@ export function buildInjectionExpression({
     function findComposerOuter(card) {
       if (!card) return null;
       return card.closest('.surface-composer') || card.parentElement;
+    }
+
+    function findBarStackHost(outer) {
+      if (!outer) return null;
+      const inputBox = outer.closest('[data-testid="agent-input-box"]');
+      if (inputBox) {
+        let p = inputBox.parentElement;
+        while (p && getComputedStyle(p).display === 'contents') {
+          p = p.parentElement;
+        }
+        if (p && p.parentElement) {
+          const gp = p.parentElement;
+          const gcs = getComputedStyle(gp);
+          if (gcs.display === 'flex' && gcs.flexDirection === 'column') {
+            return gp;
+          }
+        }
+        if (p) {
+          const pcs = getComputedStyle(p);
+          if (pcs.display === 'flex' && pcs.flexDirection === 'column') {
+            return p;
+          }
+        }
+        return inputBox;
+      }
+      return outer.parentElement;
     }
 
     function findModelButton(card) {
@@ -1249,25 +1296,19 @@ export function buildInjectionExpression({
       return result;
     }
 
-    function positionFloatingBars() {
-      const composer = findComposerOuter(findComposerCard(activeEditor)) || document.querySelector('.surface-composer');
-      if (!composer) return;
-      const rect = composer.getBoundingClientRect();
-      if (rect.width <= 0) return;
-      let cursorBottom = window.innerHeight - rect.top + 8;
+    function syncBarStackVisibility() {
+      if (!activeBarStack) return;
+      const hasVisible =
+        activeProgressBar?.getAttribute('data-visible') === '1' ||
+        activeActionBanner?.getAttribute('data-visible') === '1';
+      const next = hasVisible ? '1' : '0';
+      if (activeBarStack.getAttribute('data-has-visible') !== next) {
+        activeBarStack.setAttribute('data-has-visible', next);
+      }
+    }
 
-      if (activeActionBanner && activeActionBanner.getAttribute('data-visible') === '1') {
-        activeActionBanner.style.left = Math.round(rect.left) + 'px';
-        activeActionBanner.style.width = Math.round(rect.width) + 'px';
-        activeActionBanner.style.bottom = Math.round(cursorBottom) + 'px';
-        const bh = activeActionBanner.getBoundingClientRect().height || 36;
-        cursorBottom += bh + 6;
-      }
-      if (activeProgressBar && activeProgressBar.getAttribute('data-visible') === '1') {
-        activeProgressBar.style.left = Math.round(rect.left) + 'px';
-        activeProgressBar.style.width = Math.round(rect.width) + 'px';
-        activeProgressBar.style.bottom = Math.round(cursorBottom) + 'px';
-      }
+    function positionFloatingBars() {
+      syncBarStackVisibility();
     }
 
     function showBanner(text, actions = [], autoHideMs = 0) {
@@ -1387,6 +1428,7 @@ export function buildInjectionExpression({
           lastProgressKey = 'hidden';
           activeProgressBar.setAttribute('data-visible', '0');
           activeProgressBar.removeAttribute('data-stale');
+          syncBarStackVisibility();
         }
         return;
       }
@@ -1401,9 +1443,20 @@ export function buildInjectionExpression({
         : (latestState.isStale
             ? ('已静默 ' + latestState.silentSec + 's，可能卡住或等待远端响应')
             : (latestState.stageLabel || latestState.activeStepTitle || '思考中'));
-      const rateText = (disconnected || latestState.isStale)
-        ? ''
-        : (latestState.liveRateText || (latestState.streamActive ? '接收中' : ''));
+      let rateText = '';
+      let rateKind = '';
+      if (!disconnected && !latestState.isStale && latestState.subStage !== 'waiting_user') {
+        if (latestState.liveRateText) {
+          rateText = latestState.liveRateText;
+          rateKind = 'live';
+        } else if (latestState.streamActive) {
+          rateText = '接收中';
+          rateKind = 'live';
+        } else {
+          rateText = '等待云端响应';
+          rateKind = 'waiting';
+        }
+      }
       const elapsedText = (latestState.isStale ? '总耗时 ' : '耗时 ') + latestState.elapsedSec + 's';
       const fillWidth = hasSteps ? (Math.max(5, Math.min(100, latestState.percent)) + '%') : '';
 
@@ -1414,11 +1467,12 @@ export function buildInjectionExpression({
         fillWidth,
         pctBadgeText,
         stageText,
+        rateKind,
         rateText,
         elapsedText,
       ].join('|');
       if (lastProgressKey === key && activeProgressBar.getAttribute('data-visible') === '1') {
-        positionFloatingBars();
+        syncBarStackVisibility();
         return;
       }
       lastProgressKey = key;
@@ -1478,11 +1532,12 @@ export function buildInjectionExpression({
       const rateEl = activeProgressBar.querySelector('.agy-cp-rate-pill');
       if (rateEl) {
         rateEl.style.display = rateText ? 'inline-flex' : 'none';
+        if (rateEl.getAttribute('data-kind') !== rateKind) rateEl.setAttribute('data-kind', rateKind);
         if (rateEl.textContent !== rateText) rateEl.textContent = rateText;
       }
       const elapsedEl = activeProgressBar.querySelector('.agy-cp-elapsed');
       if (elapsedEl && elapsedEl.textContent !== elapsedText) elapsedEl.textContent = elapsedText;
-      positionFloatingBars();
+      syncBarStackVisibility();
     }
 
     async function copyTextVerified(text) {
@@ -1962,7 +2017,28 @@ export function buildInjectionExpression({
       }
     }
 
+    function stopMenuResizeSync() {
+      if (menuResizeObserver) {
+        try { menuResizeObserver.disconnect(); } catch {}
+        menuResizeObserver = null;
+      }
+    }
+
+    function startMenuResizeSync() {
+      stopMenuResizeSync();
+      if (typeof ResizeObserver !== 'function') return;
+      const target = findMainConversationView() || activeSplit?.parentElement;
+      if (!target) return;
+      menuResizeObserver = new ResizeObserver(() => {
+        if (activeMenu?.getAttribute('data-open') === '1') {
+          positionPortalMenu();
+        }
+      });
+      menuResizeObserver.observe(target);
+    }
+
     function closeMenu() {
+      stopMenuResizeSync();
       if (activeMenu) activeMenu.setAttribute('data-open', '0');
       if (activeSplit) activeSplit.setAttribute('data-menu-open', '0');
     }
@@ -2083,6 +2159,8 @@ export function buildInjectionExpression({
         activeEditor?.isConnected &&
           activeToolbar?.isConnected &&
           activeSplit?.isConnected &&
+          activeBarStack?.isConnected &&
+          activeBarHost?.isConnected &&
           activeProgressBar?.isConnected &&
           activeActionBanner?.isConnected &&
           activeGhostEl?.isConnected &&
@@ -2114,27 +2192,46 @@ export function buildInjectionExpression({
         }
       }
 
-      if (!activeProgressBar || !document.body.contains(activeProgressBar)) {
-        let bar = document.body.querySelector('[data-agy-cp="progress-bar"]');
-        if (!bar) {
-          bar = document.createElement('div');
-          bar.setAttribute('data-agy-cp', 'progress-bar');
-          bar.setAttribute('data-visible', '0');
-          document.body.appendChild(bar);
+      const barHost = findBarStackHost(outer) || outer.parentElement;
+      if (barHost) {
+        document.querySelectorAll('body > [data-agy-cp="progress-bar"], body > [data-agy-cp="action-banner"]').forEach((el) => {
+          el.remove();
+        });
+        if (!activeBarStack || !barHost.contains(activeBarStack)) {
+          let stack = barHost.querySelector(':scope > [data-agy-cp="bar-stack"]');
+          if (!stack) {
+            stack = document.createElement('div');
+            stack.setAttribute('data-agy-cp', 'bar-stack');
+            stack.setAttribute('data-has-visible', '0');
+            barHost.insertBefore(stack, barHost.firstChild);
+          }
+          activeBarStack = stack;
+          activeBarHost = barHost;
         }
-        activeProgressBar = bar;
-        lastProgressKey = '';
-      }
 
-      if (!activeActionBanner || !document.body.contains(activeActionBanner)) {
-        let banner = document.body.querySelector('[data-agy-cp="action-banner"]');
-        if (!banner) {
-          banner = document.createElement('div');
-          banner.setAttribute('data-agy-cp', 'action-banner');
-          banner.setAttribute('data-visible', '0');
-          document.body.appendChild(banner);
+        if (!activeProgressBar || !activeBarStack.contains(activeProgressBar)) {
+          let bar = activeBarStack.querySelector('[data-agy-cp="progress-bar"]');
+          if (!bar) {
+            bar = document.createElement('div');
+            bar.setAttribute('data-agy-cp', 'progress-bar');
+            bar.setAttribute('data-visible', '0');
+            activeBarStack.appendChild(bar);
+          }
+          activeProgressBar = bar;
+          lastProgressKey = '';
         }
-        activeActionBanner = banner;
+
+        if (!activeActionBanner || !activeBarStack.contains(activeActionBanner)) {
+          let banner = activeBarStack.querySelector('[data-agy-cp="action-banner"]');
+          if (!banner) {
+            banner = document.createElement('div');
+            banner.setAttribute('data-agy-cp', 'action-banner');
+            banner.setAttribute('data-visible', '0');
+            activeBarStack.appendChild(banner);
+          }
+          activeActionBanner = banner;
+        }
+        syncBarStackVisibility();
       }
 
       const modelBtn = findModelButton(card);
@@ -2183,6 +2280,7 @@ export function buildInjectionExpression({
               positionPortalMenu();
               activeMenu?.setAttribute('data-open', '1');
               activeSplit?.setAttribute('data-menu-open', '1');
+              startMenuResizeSync();
             }
           });
 
@@ -2507,6 +2605,7 @@ export function buildInjectionExpression({
       if (pendingBannerTimer) clearTimeout(pendingBannerTimer);
       if (mountTimer) clearTimeout(mountTimer);
       if (viewUpdateRaf) cancelAnimationFrame(viewUpdateRaf);
+      stopMenuResizeSync();
       observer.disconnect();
       themeObserver.disconnect();
       colorSchemeMedia?.removeEventListener?.('change', onColorSchemeChange);
