@@ -17,6 +17,10 @@ Antigravity 桌面端与 IDE 的输入增强和主对话进度插件。插件基
 
 ## 实测截图
 
+### 空输入框意图预测补全
+
+![空输入框意图预测补全](assets/screenshots/ghost-predict.png)
+
 ### 主对话任务阶段进度条
 
 ![主对话任务阶段进度条](assets/screenshots/progress-bar.png)
