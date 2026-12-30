@@ -649,7 +649,11 @@ export class HeliumInferenceManager {
 
       child.on('error', (err) => {
         this.spawnCooldownUntilMs = Date.now() + SPAWN_ERROR_COOLDOWN_MS;
-        void finish(false, err);
+        const wrapped =
+          err && err.code === 'ENOENT'
+            ? new Error('未找到 agy CLI，请先安装并登录 agy，或通过 AGY_BIN 指定路径')
+            : err;
+        void finish(false, wrapped);
       });
 
       child.on('exit', (code) => {

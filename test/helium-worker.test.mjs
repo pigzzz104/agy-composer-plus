@@ -294,6 +294,7 @@ test('预热备用进程异步 ENOENT 触发安全降级与退避，且 dispose 
     await new Promise((r) => setTimeout(r, 30));
     errManager.prewarmOneShotStandby();
     assert.equal(spawnCount, 1);
+    await assert.rejects(() => errManager.polishDraft('测试'), /未找到 agy CLI/);
     await errManager.dispose();
 
     const activeManager = new HeliumInferenceManager({
