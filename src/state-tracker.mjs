@@ -401,7 +401,6 @@ export class StateTracker {
       s.lastResponseGrowthAtMs = now;
       s.lastDomGrowthAtMs = now;
       if (s.phase === 'running') {
-        s.pendingStop = null;
         s.stopButtonMissingSinceMs = 0;
         s.generatedCharsThisTurn += respDelta;
         this._pushRateSample(s.responseSamples, now, respDelta);
@@ -415,7 +414,6 @@ export class StateTracker {
       s.lastThinkingGrowthAtMs = now;
       s.lastDomGrowthAtMs = now;
       if (s.phase === 'running') {
-        s.pendingStop = null;
         s.stopButtonMissingSinceMs = 0;
         s.generatedCharsThisTurn += thinkDelta;
         this._pushRateSample(s.thinkingSamples, now, thinkDelta);
@@ -442,7 +440,6 @@ export class StateTracker {
 
     const domHint = typeof payload.domStageHint === 'string' ? payload.domStageHint.trim().slice(0, 60) : '';
     if (domHint && s.phase === 'running' && !s.activeToolName) {
-      s.pendingStop = null;
       s.stopButtonMissingSinceMs = 0;
       s.subStage = 'tool_running';
       s.stageLabel = domHint;
@@ -468,17 +465,15 @@ export class StateTracker {
         if (!inCooldown) {
           this._startTurnIfIdle(s, now, '思考中');
         }
-      } else if (s.pendingStop && now >= s.pendingStop.confirmAfterMs && hasLiveEvidence) {
-        s.pendingStop = null;
       }
     } else if (s.phase === 'running') {
       if (s.pendingStop) {
         if (s.stopButtonMissingSinceMs === 0) {
           s.stopButtonMissingSinceMs = now;
         }
+        const pastConfirm = now >= s.pendingStop.confirmAfterMs;
         const quietEnough = !hasLiveEvidence && now - s.stopButtonMissingSinceMs >= STOP_CONFIRM_DEBOUNCE_MS;
-        const confirmedPastWindow = !hasLiveEvidence && now >= s.pendingStop.confirmAfterMs;
-        if (quietEnough || confirmedPastWindow) {
+        if (pastConfirm || quietEnough) {
           const ps = s.pendingStop;
           finishedTurnEpoch = ps.turnEpoch || s.turnEpoch;
           shouldPredict = Boolean(ps.isNormal && this.isKnownFrontendSession(cid));

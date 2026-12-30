@@ -1,4 +1,4 @@
-export const BUNDLE_VERSION = '1.3.0';
+export const BUNDLE_VERSION = '1.3.1';
 
 const PAGE_CSS = `
 [data-agy-cp="progress-bar"] {
@@ -662,6 +662,14 @@ export function buildInjectionExpression({
       }
     }
 
+    function normalizeCompareText(str) {
+      return String(str || '')
+        .replace(/\\u200B/g, '')
+        .replace(/\\r\\n/g, '\\n')
+        .replace(/\\n{2,}/g, '\\n')
+        .trim();
+    }
+
     function waitEditorCommit(ms = 45) {
       return new Promise((resolve) => {
         requestAnimationFrame(() => {
@@ -672,28 +680,32 @@ export function buildInjectionExpression({
       });
     }
 
+    async function selectAllForLexical(editor) {
+      editor.focus();
+      try {
+        document.execCommand('selectAll', false, null);
+      } catch {
+        selectAllInEditor(editor);
+      }
+      await waitEditorCommit(35);
+    }
+
     async function replaceEditorTextSafely(editor, targetText) {
       if (!editor || isWritingEditor) return { ok: false, restored: false };
       const normalizedTarget = String(targetText || '').replace(/\\r\\n/g, '\\n').trim();
+      const targetCmp = normalizeCompareText(normalizedTarget);
       const beforeText = getEditorPlainText(editor);
+      const beforeCmp = normalizeCompareText(beforeText);
       isWritingEditor = true;
 
       try {
-        const tryInsertText = async (text) => {
-          editor.focus();
-          selectAllInEditor(editor);
-          try {
-            document.execCommand('insertText', false, text);
-          } catch {
-            // 忽略命令异常，等待状态核验
+        const tryPasteSingle = async (text) => {
+          if (getEditorPlainText(editor) !== '') {
+            await selectAllForLexical(editor);
+          } else {
+            editor.focus();
+            await waitEditorCommit(20);
           }
-          await waitEditorCommit(45);
-          return getEditorPlainText(editor) === text;
-        };
-
-        const tryPasteFallback = async (text) => {
-          editor.focus();
-          selectAllInEditor(editor);
           try {
             const dt = new DataTransfer();
             dt.setData('text/plain', text);
@@ -707,12 +719,28 @@ export function buildInjectionExpression({
             return false;
           }
           await waitEditorCommit(60);
-          return getEditorPlainText(editor) === text;
+          return normalizeCompareText(getEditorPlainText(editor)) === normalizeCompareText(text);
         };
 
-        let ok = await tryInsertText(normalizedTarget);
-        if (!ok && getEditorPlainText(editor) === beforeText) {
-          ok = await tryPasteFallback(normalizedTarget);
+        const tryInsertFallback = async (text) => {
+          if (getEditorPlainText(editor) !== '') {
+            await selectAllForLexical(editor);
+          } else {
+            editor.focus();
+            await waitEditorCommit(20);
+          }
+          try {
+            document.execCommand('insertText', false, text);
+          } catch {
+            return false;
+          }
+          await waitEditorCommit(50);
+          return normalizeCompareText(getEditorPlainText(editor)) === normalizeCompareText(text);
+        };
+
+        let ok = await tryPasteSingle(normalizedTarget);
+        if (!ok && normalizeCompareText(getEditorPlainText(editor)) === beforeCmp) {
+          ok = await tryInsertFallback(normalizedTarget);
         }
 
         if (ok) {
@@ -720,10 +748,10 @@ export function buildInjectionExpression({
           return { ok: true, restored: false };
         }
 
-        const currentAfter = getEditorPlainText(editor);
-        let restored = currentAfter === beforeText;
+        const currentAfterCmp = normalizeCompareText(getEditorPlainText(editor));
+        let restored = currentAfterCmp === beforeCmp;
         if (!restored && beforeText) {
-          restored = await tryInsertText(beforeText);
+          restored = await tryPasteSingle(beforeText);
         }
         placeCaretAtEnd(editor);
         return { ok: false, restored };

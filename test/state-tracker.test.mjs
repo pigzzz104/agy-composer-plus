@@ -24,8 +24,12 @@ test('回合运行中按钮短暂缺失或有正文增长不闪烁结束，且 S
   const stopRes = tracker.recordHookEvent({ conversationId: cid, hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL' });
   assert.equal(stopRes.deferredStop, true);
 
-  now += 600;
-  const fin = tracker.recordFrontendHeartbeat({ targetId: 't1', conversationId: cid, stopButtonPresent: false, responseCharCount: 240 });
+  now += 200;
+  tracker.recordFrontendHeartbeat({ targetId: 't1', conversationId: cid, stopButtonPresent: true, responseCharCount: 300, contentGrew: true });
+  assert.equal(tracker.getSnapshot(cid).phase, 'running');
+
+  now += 400;
+  const fin = tracker.recordFrontendHeartbeat({ targetId: 't1', conversationId: cid, stopButtonPresent: false, responseCharCount: 300 });
   assert.equal(fin.snapshot.phase, 'idle');
   assert.equal(fin.shouldPredict, true);
 
