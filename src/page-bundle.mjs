@@ -1,4 +1,4 @@
-export const BUNDLE_VERSION = '1.4.4';
+export const BUNDLE_VERSION = '1.4.5';
 
 const PAGE_CSS = `
 :root,
@@ -675,11 +675,57 @@ export function buildInjectionExpression({
       }
     }
 
+    function isAuxiliaryOrBranchNode(el) {
+      if (!el || typeof el.closest !== 'function') return false;
+      return Boolean(
+        el.closest(
+          '[role="dialog"], [aria-modal="true"], aside, [data-testid*="btw"], [data-testid*="branch"], [data-testid*="subagent"], [data-testid*="side-panel"], [data-testid*="aux-sidebar"]'
+        )
+      );
+    }
+
+    function findMainConversationView() {
+      const views = Array.from(document.querySelectorAll('[data-testid="conversation-view"]')).filter(
+        (v) => !v.closest('[data-agy-cp]') && !isAuxiliaryOrBranchNode(v)
+      );
+      if (views.length === 0) return null;
+      const inOverview = views.find((v) => Boolean(v.closest('[data-testid="overview-panel-host"]')));
+      return inOverview || views[0];
+    }
+
     function findEditor() {
+      const mainView = findMainConversationView();
+      const scope = mainView || document;
+      const candidates = Array.from(
+        scope.querySelectorAll('div[data-lexical-editor="true"][contenteditable="true"], [contenteditable="true"][role="combobox"]')
+      ).filter((el) => !el.closest('[data-agy-cp]') && !isAuxiliaryOrBranchNode(el));
+      if (candidates.length > 0) return candidates[0];
       return (
         document.querySelector('div[data-lexical-editor="true"][contenteditable="true"]') ||
         document.querySelector('[contenteditable="true"][role="combobox"]')
       );
+    }
+
+    function findMainViewport(editor) {
+      const convView =
+        editor?.closest?.('[data-testid="conversation-view"]') ||
+        findMainConversationView();
+      if (!convView) return null;
+      const vps = Array.from(convView.querySelectorAll('[data-testid="autoscroll-viewport"]')).filter(
+        (vp) => !vp.closest('[data-agy-cp]') && !isAuxiliaryOrBranchNode(vp)
+      );
+      if (vps.length === 0) return convView;
+      if (vps.length === 1) return vps[0];
+      const composer = findComposerOuter(findComposerCard(editor));
+      const compRect = composer?.getBoundingClientRect?.();
+      if (compRect && compRect.width > 0) {
+        const matched = vps.find((vp) => {
+          const r = vp.getBoundingClientRect();
+          return r.width > 0 && Math.abs(r.left - compRect.left) < 160;
+        });
+        if (matched) return matched;
+      }
+      return vps[0];
     }
 
     function findComposerCard(editor) {
@@ -873,16 +919,16 @@ export function buildInjectionExpression({
     }
 
     function computeFilteredConversationCharCount() {
-      const root = document.querySelector('main') || document.body;
+      const root = findMainViewport(activeEditor) || findMainConversationView();
       if (!root) return 0;
-      const composer = document.querySelector('.surface-composer');
+      const composer = findComposerOuter(findComposerCard(activeEditor));
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       let totalChars = 0;
       let node;
       while ((node = walker.nextNode())) {
         const parent = node.parentElement;
         if (!parent) continue;
-        if (parent.closest('[data-agy-cp]')) continue;
+        if (parent.closest('[data-agy-cp]') || isAuxiliaryOrBranchNode(parent)) continue;
         if (parent.closest('button[data-testid="thinking-collapsible-trigger"]')) continue;
         if (composer && composer.contains(parent)) continue;
         const txt = String(node.nodeValue || '').trim();
@@ -924,18 +970,89 @@ export function buildInjectionExpression({
       return Boolean(anchor.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
     }
 
-    function readDomStepsAndStage() {
+    function extractResponseBodyLength(respEl) {
+      if (!respEl) return 0;
+      const explicitNodes = Array.from(respEl.querySelectorAll('[data-testid="planner-response-text"]')).filter(
+        (el) => !el.closest('[data-agy-cp]') && !el.closest('[data-testid*="thinking"]') && !isAuxiliaryOrBranchNode(el)
+      );
+      if (explicitNodes.length > 0) {
+        let len = 0;
+        for (const el of explicitNodes) len += String(el.innerText || '').trim().length;
+        return len;
+      }
+
+      const isWorkBlock = (el) => {
+        if (!el || el.nodeType !== 1) return true;
+        const tag = el.tagName;
+        if (tag === 'H6' || tag === 'BUTTON') return true;
+        const tid = String(el.getAttribute('data-testid') || '');
+        if (tid === 'turn-cards-container' || tid.includes('thinking') || tid.includes('tool-group') || tid.includes('worked-for')) {
+          return true;
+        }
+        if (
+          el.querySelector(
+            'button[data-testid="worked-for-collapsible"], button[data-testid="tool-group-collapsible"], button[data-testid="thinking-collapsible-trigger"], [data-testid="tool-group-elapsed"], li[data-testid="step-plan-item"]'
+          )
+        ) {
+          return true;
+        }
+        const runningSpan = Array.from(el.querySelectorAll('span')).some((s) =>
+          /^(?:Running|正在运行|Ran|Analyzed|Edited|Created)$/i.test(String(s.textContent || '').trim())
+        );
+        return runningSpan;
+      };
+
+      let total = 0;
+      for (const child of Array.from(respEl.children || [])) {
+        if (child.tagName === 'H6') continue;
+        if (child.getAttribute('data-testid') === 'turn-cards-container') continue;
+        if (isAuxiliaryOrBranchNode(child)) continue;
+
+        const subChildren = Array.from(child.children || []);
+        if (subChildren.length > 0 && subChildren.some((sc) => isWorkBlock(sc))) {
+          for (const sc of subChildren) {
+            if (!isWorkBlock(sc) && !isAuxiliaryOrBranchNode(sc)) {
+              total += String(sc.innerText || '').trim().length;
+            }
+          }
+        } else if (!isWorkBlock(child)) {
+          total += String(child.innerText || '').trim().length;
+        }
+      }
+      return total;
+    }
+
+    function readDomStepsAndStage(composerCard) {
       let stepsDone = 0;
       let stepsTotal = 0;
       let activeStepTitle = '';
 
+      const mainRoot = findMainViewport(activeEditor);
+      if (!mainRoot) {
+        return {
+          stepsDone: 0,
+          stepsTotal: 0,
+          activeStepTitle: '',
+          agentWorkingDom: false,
+          domFocusLabel: '',
+          domStageHint: '',
+          runningToolCount: 0,
+          thinkingActive: false,
+          thinkingExpanded: false,
+          thinkingCharCount: 0,
+          responseCharCount: 0,
+          waitingForUser: false,
+          waitingLabel: '',
+        };
+      }
+
       const userMsgs = Array.from(
-        document.querySelectorAll('[data-testid="user-message"], button[aria-label="撤销到此处"], button[aria-label="Undo to here"]')
-      ).filter((el) => !el.closest('[data-agy-cp]'));
+        mainRoot.querySelectorAll('[data-testid="user-message"], button[aria-label="撤销到此处"], button[aria-label="Undo to here"]')
+      ).filter((el) => !el.closest('[data-agy-cp]') && !isAuxiliaryOrBranchNode(el));
       const lastUserAnchor = userMsgs.length > 0 ? userMsgs[userMsgs.length - 1] : null;
 
-      const planItemsAll = Array.from(document.querySelectorAll('li[data-testid="step-plan-item"]')).filter(
-        (el) => !el.closest('[data-agy-cp]') && isAfterAnchor(el, lastUserAnchor)
+      const planItemsAll = Array.from(mainRoot.querySelectorAll('li[data-testid="step-plan-item"]')).filter(
+        (el) => !el.closest('[data-agy-cp]') && !isAuxiliaryOrBranchNode(el) && isAfterAnchor(el, lastUserAnchor)
       );
       if (planItemsAll.length > 0) {
         const lastItem = planItemsAll[planItemsAll.length - 1];
@@ -955,12 +1072,12 @@ export function buildInjectionExpression({
         }
       }
 
-      const latestResp = Array.from(document.querySelectorAll('[data-testid="agent-response"]'))
-        .filter((el) => !el.closest('[data-agy-cp]') && isAfterAnchor(el, lastUserAnchor))
+      const latestResp = Array.from(mainRoot.querySelectorAll('[data-testid="agent-response"]'))
+        .filter((el) => !el.closest('[data-agy-cp]') && !isAuxiliaryOrBranchNode(el) && isAfterAnchor(el, lastUserAnchor))
         .pop() || null;
 
       const respHeading = String(latestResp?.querySelector('h6')?.textContent || '').trim();
-      const permBtn = document.querySelector('button[data-testid="permissions-selector-trigger"]');
+      const permBtn = composerCard?.querySelector?.('button[data-testid="permissions-selector-trigger"]') || null;
       const permAria = String(permBtn?.getAttribute('aria-label') || '').trim();
       const hasElapsedTimer = Boolean(latestResp?.querySelector('[data-testid="tool-group-elapsed"]'));
       const agentWorkingDom =
@@ -970,7 +1087,9 @@ export function buildInjectionExpression({
 
       let domFocusLabel = '';
       if (latestResp) {
-        const focusBtns = Array.from(latestResp.querySelectorAll('button[data-testid="tool-group-collapsible"]'));
+        const focusBtns = Array.from(latestResp.querySelectorAll('button[data-testid="tool-group-collapsible"]')).filter(
+          (b) => !isAuxiliaryOrBranchNode(b)
+        );
         const activeFocusBtn =
           focusBtns.find((b) => Boolean(b.querySelector('[data-testid="tool-group-elapsed"]'))) ||
           focusBtns[focusBtns.length - 1] ||
@@ -989,9 +1108,9 @@ export function buildInjectionExpression({
       }
 
       const runningLabels = [];
-      const runningRoot = latestResp || document;
+      const runningRoot = latestResp || mainRoot;
       const runningSpans = Array.from(runningRoot.querySelectorAll('span')).filter((s) => {
-        if (s.closest('[data-agy-cp]')) return false;
+        if (s.closest('[data-agy-cp]') || isAuxiliaryOrBranchNode(s)) return false;
         if (!latestResp && !isAfterAnchor(s, lastUserAnchor)) return false;
         return /^(?:Running|正在运行)$/i.test(String(s.textContent || '').trim());
       });
@@ -1009,7 +1128,7 @@ export function buildInjectionExpression({
         const runningToolBtns = Array.from(
           runningRoot.querySelectorAll('button[data-testid="tool-group-collapsible"], button')
         ).filter((b) => {
-          if (b.closest('[data-agy-cp]')) return false;
+          if (b.closest('[data-agy-cp]') || isAuxiliaryOrBranchNode(b)) return false;
           if (!latestResp && !isAfterAnchor(b, lastUserAnchor)) return false;
           const label = String(b.getAttribute('aria-label') || b.innerText || '').trim();
           return /^Running\\s+/i.test(label);
@@ -1024,8 +1143,9 @@ export function buildInjectionExpression({
       const runningToolCount = runningLabels.length;
       const domStageHint = runningLabels.length > 0 ? runningLabels[runningLabels.length - 1] : '';
 
-      const thinkTriggers = Array.from(document.querySelectorAll('button[data-testid="thinking-collapsible-trigger"]')).filter(
-        (el) => !el.closest('[data-agy-cp]') && isAfterAnchor(el, lastUserAnchor)
+      const thinkScope = latestResp || mainRoot;
+      const thinkTriggers = Array.from(thinkScope.querySelectorAll('button[data-testid="thinking-collapsible-trigger"]')).filter(
+        (el) => !el.closest('[data-agy-cp]') && !isAuxiliaryOrBranchNode(el) && (latestResp || isAfterAnchor(el, lastUserAnchor))
       );
       let thinkingActive = false;
       let thinkingExpanded = false;
@@ -1047,17 +1167,13 @@ export function buildInjectionExpression({
         }
       }
 
-      let responseCharCount = 0;
-      const plannerTexts = Array.from(document.querySelectorAll('[data-testid="planner-response-text"]')).filter(
-        (el) => !el.closest('[data-agy-cp]') && !el.closest('[data-testid*="thinking"]') && isAfterAnchor(el, lastUserAnchor)
-      );
-      for (const pt of plannerTexts) {
-        responseCharCount += String(pt.innerText || '').trim().length;
-      }
+      const responseCharCount = extractResponseBodyLength(latestResp);
 
       let waitingForUser = false;
       let waitingLabel = '';
-      const turnCards = Array.from(document.querySelectorAll('[data-testid="turn-cards-container"]')).filter(
+      const turnCards = Array.from((latestResp || mainRoot).querySelectorAll('[data-testid="turn-cards-container"]')).filter(
+        (el) => !el.closest('[data-agy-cp]') && !isAuxiliaryOrBranchNode(el) && (latestResp || isAfterAnchor(el, lastUserAnchor))
+      );
         (el) => !el.closest('[data-agy-cp]') && isAfterAnchor(el, lastUserAnchor)
       );
       for (const tc of turnCards) {
@@ -1089,7 +1205,7 @@ export function buildInjectionExpression({
     }
 
     function positionFloatingBars() {
-      const composer = document.querySelector('.surface-composer');
+      const composer = findComposerOuter(findComposerCard(activeEditor)) || document.querySelector('.surface-composer');
       if (!composer) return;
       const rect = composer.getBoundingClientRect();
       if (rect.width <= 0) return;
@@ -2184,10 +2300,10 @@ export function buildInjectionExpression({
         hideBanner();
         updateAllViews();
       }
-      const composerCard = findComposerCard(activeEditor) || document.querySelector('.surface-composer-card') || document;
-      const stopBtns = Array.from(
-        composerCard.querySelectorAll('button[data-testid="input-cancel-button"], button.agy-stop-button')
-      );
+      const composerCard = findComposerCard(activeEditor);
+      const stopBtns = composerCard
+        ? Array.from(composerCard.querySelectorAll('button[data-testid="input-cancel-button"], button.agy-stop-button'))
+        : [];
       const stopButtonPresent = stopBtns.some((btn) => {
         const r = btn.getBoundingClientRect();
         return r.width > 0 && r.height > 0;
@@ -2206,7 +2322,7 @@ export function buildInjectionExpression({
         responseCharCount,
         waitingForUser,
         waitingLabel,
-      } = readDomStepsAndStage();
+      } = readDomStepsAndStage(composerCard);
       const charCount = computeFilteredConversationCharCount();
       const contentGrew = lastContentCharCount >= 0 && charCount > lastContentCharCount;
       lastContentCharCount = charCount;

@@ -373,3 +373,36 @@ test('无 Stop 钩子但本轮有实质正文回复时，前端自然收尾也�
   assert.equal(fin.snapshot.phase, 'idle');
   assert.equal(fin.shouldPredict, true);
 });
+
+test('最终回复正文开始增长时即使思考触发器滞后也立即切换为正在输出回复', () => {
+  let now = 250_000;
+  const tracker = new StateTracker({ nowFn: () => now, findTranscriptFn: () => '' });
+  const cid = '66666666-7777-8888-9999-000000000000';
+
+  tracker.bindTargetConversation('t1', cid);
+  tracker.recordFrontendHeartbeat({
+    targetId: 't1',
+    conversationId: cid,
+    stopButtonPresent: true,
+    agentWorkingDom: true,
+    thinkingActive: true,
+    thinkingExpanded: false,
+    responseCharCount: 0,
+  });
+  assert.equal(tracker.getSnapshot(cid).subStage, 'thinking');
+
+  now += 800;
+  tracker.recordFrontendHeartbeat({
+    targetId: 't1',
+    conversationId: cid,
+    stopButtonPresent: true,
+    agentWorkingDom: true,
+    thinkingActive: true,
+    thinkingExpanded: false,
+    responseCharCount: 95,
+  });
+  const snap = tracker.getSnapshot(cid);
+  assert.equal(snap.subStage, 'responding');
+  assert.equal(snap.stageLabel, '正在输出回复');
+  assert.match(snap.liveRateText, /字\/s$/);
+});

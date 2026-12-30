@@ -218,6 +218,8 @@ export class StateTracker {
       s.runningToolCount = 0;
       s.lastThinkingGrowthAtMs = 0;
       s.lastResponseGrowthAtMs = 0;
+      s.lastThinkingCharCount = 0;
+      s.lastResponseCharCount = 0;
       s.activeToolName = '';
       s.activeToolSummary = '';
       s.activeToolTarget = '';
@@ -253,6 +255,8 @@ export class StateTracker {
     s.responseSamples = [];
     s.charSamples = [];
     s.byteSamples = [];
+    s.lastThinkingCharCount = 0;
+    s.lastResponseCharCount = 0;
     s.stopButtonMissingSinceMs = 0;
     s.pendingStop = null;
     s.updatedAtMs = now;
@@ -420,7 +424,7 @@ export class StateTracker {
 
     const thinkActive = Boolean(payload.thinkingActive);
     const thinkExpanded = Boolean(payload.thinkingExpanded);
-    if (thinkActive) {
+    if (thinkActive && respDelta === 0) {
       if (!s.thinkingActive) {
         s.thinkingActiveSinceMs = now;
       }
@@ -444,7 +448,20 @@ export class StateTracker {
     s.waitingLabel = typeof payload.waitingLabel === 'string' ? payload.waitingLabel.trim().slice(0, 40) : '';
     s.runningToolCount = Number.isFinite(payload.runningToolCount) ? Math.max(0, Math.round(payload.runningToolCount)) : 0;
 
-    if (thinkActive && thinkDelta > 0) {
+    if (respDelta > 0) {
+      s.lastResponseGrowthAtMs = now;
+      s.lastDomGrowthAtMs = now;
+      if (s.phase === 'running') {
+        s.stopButtonMissingSinceMs = 0;
+        s.generatedCharsThisTurn += respDelta;
+        this._pushRateSample(s.responseSamples, now, respDelta);
+        this._pushRateSample(s.charSamples, now, respDelta);
+        if (!s.activeToolName && s.runningToolCount === 0) {
+          s.subStage = 'responding';
+          s.stageLabel = '正在输出回复';
+        }
+      }
+    } else if (thinkActive && thinkDelta > 0) {
       s.lastThinkingGrowthAtMs = now;
       s.lastDomGrowthAtMs = now;
       s.responseSamples = [];
@@ -457,19 +474,6 @@ export class StateTracker {
         if (!s.activeToolName && s.runningToolCount === 0) {
           s.subStage = 'thinking';
           s.stageLabel = '思考中';
-        }
-      }
-    } else if (!thinkActive && respDelta > 0) {
-      s.lastResponseGrowthAtMs = now;
-      s.lastDomGrowthAtMs = now;
-      if (s.phase === 'running') {
-        s.stopButtonMissingSinceMs = 0;
-        s.generatedCharsThisTurn += respDelta;
-        this._pushRateSample(s.responseSamples, now, respDelta);
-        this._pushRateSample(s.charSamples, now, respDelta);
-        if (!s.activeToolName && s.runningToolCount === 0) {
-          s.subStage = 'responding';
-          s.stageLabel = '正在输出回复';
         }
       }
     } else if (charDelta > 0 || payload.contentGrew) {
@@ -715,6 +719,10 @@ export class StateTracker {
         if (!s.activeToolName && s.domStageHint) {
           effectiveStage = s.runningToolCount > 1 ? `并行执行 ${s.runningToolCount} 项 ${s.domStageHint}` : `正在执行 ${s.domStageHint}`;
         }
+      } else if (respRecent || responseCps >= 1) {
+        subStage = 'responding';
+        effectiveStage = '正在输出回复';
+        liveCharsPerSec = responseCps || fallbackCps;
       } else if (noActiveTool && s.thinkingActive && s.thinkingExpanded && !thinkRecent && thinkStalledMs >= THINKING_STALL_TO_ARGS_MS) {
         subStage = 'tool_args_generating';
         const waitSec = Math.max(1, Math.floor(thinkStalledMs / 1000));
@@ -729,10 +737,6 @@ export class StateTracker {
         subStage = 'thinking';
         effectiveStage = '思考中';
         liveCharsPerSec = thinkingCps;
-      } else if (respRecent || responseCps >= 1) {
-        subStage = 'responding';
-        effectiveStage = '正在输出回复';
-        liveCharsPerSec = responseCps || fallbackCps;
       } else if (thinkRecent || thinkingCps >= 1) {
         subStage = 'thinking';
         effectiveStage = '思考中';
