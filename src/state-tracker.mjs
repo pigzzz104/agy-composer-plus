@@ -554,6 +554,9 @@ export class StateTracker {
           now - s.stopButtonMissingSinceMs >= NO_HOOK_IDLE_RECOVERY_MS &&
           now - Math.max(s.lastHookAtMs, s.lastDomGrowthAtMs, s.lastStreamAtMs, s.lastTranscriptMtimeMs) >= NO_HOOK_IDLE_RECOVERY_MS;
         if (noRecentActivity) {
+          const hadSubstantiveReply = s.lastResponseGrowthAtMs > 0 || s.generatedCharsThisTurn >= 20;
+          finishedTurnEpoch = s.turnEpoch;
+          shouldPredict = Boolean(hadSubstantiveReply && this.isKnownFrontendSession(cid));
           this._finishTurn(s, now);
         }
       }

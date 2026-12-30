@@ -332,3 +332,44 @@ test('停止按钮消失但工作气泡仍活跃时保持显示，识别 Running
   });
   assert.equal(tracker.getSnapshot(cid).phase, 'idle');
 });
+
+test('无 Stop 钩子但本轮有实质正文回复时，前端自然收尾也触发一次预测', () => {
+  let now = 200_000;
+  const tracker = new StateTracker({ nowFn: () => now, findTranscriptFn: () => '' });
+  const cid = '55555555-6666-7777-8888-999999999999';
+
+  tracker.bindTargetConversation('t1', cid);
+  tracker.recordFrontendHeartbeat({
+    targetId: 't1',
+    conversationId: cid,
+    stopButtonPresent: true,
+    agentWorkingDom: true,
+    responseCharCount: 10,
+  });
+  now += 1000;
+  tracker.recordFrontendHeartbeat({
+    targetId: 't1',
+    conversationId: cid,
+    stopButtonPresent: true,
+    agentWorkingDom: true,
+    responseCharCount: 120,
+  });
+  now += 1000;
+  tracker.recordFrontendHeartbeat({
+    targetId: 't1',
+    conversationId: cid,
+    stopButtonPresent: false,
+    agentWorkingDom: false,
+    responseCharCount: 120,
+  });
+  now += 4500;
+  const fin = tracker.recordFrontendHeartbeat({
+    targetId: 't1',
+    conversationId: cid,
+    stopButtonPresent: false,
+    agentWorkingDom: false,
+    responseCharCount: 120,
+  });
+  assert.equal(fin.snapshot.phase, 'idle');
+  assert.equal(fin.shouldPredict, true);
+});
