@@ -197,6 +197,7 @@ export class HeliumInferenceManager {
     this.predictWorker = null;
     this.predictWorkerEpoch = 0;
     this.predictTail = Promise.resolve();
+    this.standbyOneShot = null;
     this.cleanPromise = null;
     this.cleanRequestedAgain = false;
     this.disposed = false;
@@ -441,8 +442,7 @@ export class HeliumInferenceManager {
     return next;
   }
 
-  async runIsolatedOneShot(promptText, { task = 'polish', timeoutMs = POLISH_TIMEOUT_MS } = {}) {
-    if (this.disposed) throw new Error('HeliumInferenceManager disposed');
+  _spawnFreshOneShot(task = 'standby') {
     const args = [
       '--model',
       this.model,
@@ -459,8 +459,105 @@ export class HeliumInferenceManager {
       cwd: this.workerCwd,
       platform: this.platform,
     });
-    const getStderr = attachBoundedStderr(child.stderr);
-    let cliConversationId = '';
+    const entry = {
+      child,
+      pid: child.pid || 0,
+      cliConversationId: '',
+      claimed: false,
+      closed: false,
+      idleTimer: null,
+      getStderr: attachBoundedStderr(child.stderr),
+      bufferedMessages: [],
+      messageListener: null,
+    };
+
+    attachNdjsonReader(child.stdout, (msg) => {
+      if (msg?.event === 'init' && msg?.conversation_id) {
+        entry.cliConversationId = String(msg.conversation_id).trim();
+        this.ledger.markActive(entry.cliConversationId, entry.pid, task);
+      }
+      if (entry.messageListener) {
+        entry.messageListener(msg);
+      } else {
+        entry.bufferedMessages.push(msg);
+      }
+    });
+
+    child.stdin?.on('error', () => {
+      if (!entry.claimed) {
+        void this._discardStandby(entry);
+      }
+    });
+
+    child.on('exit', () => {
+      entry.closed = true;
+      if (entry.idleTimer) {
+        clearTimeout(entry.idleTimer);
+        entry.idleTimer = null;
+      }
+      if (this.standbyOneShot === entry) {
+        this.standbyOneShot = null;
+      }
+      if (!entry.claimed && entry.cliConversationId) {
+        this.ledger.markPendingClean(entry.cliConversationId);
+        void this.drainCleanQueue();
+      }
+    });
+
+    return entry;
+  }
+
+  async _discardStandby(entry) {
+    if (!entry || entry.claimed) return;
+    if (this.standbyOneShot === entry) {
+      this.standbyOneShot = null;
+    }
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = null;
+    }
+    entry.closed = true;
+    await this.terminateFn(entry.child, { platform: this.platform, graceMs: 400 });
+    if (entry.cliConversationId) {
+      this.ledger.markPendingClean(entry.cliConversationId);
+      void this.drainCleanQueue();
+    }
+  }
+
+  prewarmOneShotStandby() {
+    if (this.disposed) return;
+    if (this.standbyOneShot && !this.standbyOneShot.closed && !this.standbyOneShot.claimed) {
+      return;
+    }
+    const entry = this._spawnFreshOneShot('standby');
+    entry.idleTimer = setTimeout(() => {
+      void this._discardStandby(entry);
+    }, this.idleTimeoutMs);
+    entry.idleTimer.unref?.();
+    this.standbyOneShot = entry;
+  }
+
+  _takeStandbyOrSpawn(task) {
+    const cur = this.standbyOneShot;
+    if (cur && !cur.closed && !cur.claimed) {
+      this.standbyOneShot = null;
+      cur.claimed = true;
+      if (cur.idleTimer) {
+        clearTimeout(cur.idleTimer);
+        cur.idleTimer = null;
+      }
+      return cur;
+    }
+    const fresh = this._spawnFreshOneShot(task);
+    fresh.claimed = true;
+    return fresh;
+  }
+
+  async runIsolatedOneShot(promptText, { task = 'polish', timeoutMs = POLISH_TIMEOUT_MS, rewarm = true } = {}) {
+    if (this.disposed) throw new Error('HeliumInferenceManager disposed');
+    const entry = this._takeStandbyOrSpawn(task);
+    const { child, getStderr } = entry;
+    let cliConversationId = entry.cliConversationId || '';
 
     return await new Promise((resolve, reject) => {
       let settled = false;
@@ -469,11 +566,17 @@ export class HeliumInferenceManager {
       const finish = async (ok, val) => {
         if (settled) return;
         settled = true;
+        entry.messageListener = null;
         if (timer) clearTimeout(timer);
         await this.terminateFn(child, { platform: this.platform, graceMs: 600 });
-        if (cliConversationId) {
-          this.ledger.markPendingClean(cliConversationId);
+        const finalCid = cliConversationId || entry.cliConversationId;
+        if (finalCid) {
+          this.ledger.markPendingClean(finalCid);
           void this.drainCleanQueue();
+        }
+        if (rewarm && !this.disposed) {
+          const t = setTimeout(() => this.prewarmOneShotStandby(), 400);
+          t.unref?.();
         }
         if (ok) resolve(val);
         else reject(val);
@@ -484,7 +587,7 @@ export class HeliumInferenceManager {
       }, timeoutMs);
       timer.unref?.();
 
-      attachNdjsonReader(child.stdout, (msg) => {
+      const handleMsg = (msg) => {
         if (msg?.event === 'init' && msg?.conversation_id) {
           cliConversationId = String(msg.conversation_id).trim();
           this.ledger.markActive(cliConversationId, child.pid || 0, task);
@@ -505,7 +608,12 @@ export class HeliumInferenceManager {
             });
           }
         }
-      });
+      };
+
+      entry.messageListener = handleMsg;
+      for (const buffered of entry.bufferedMessages.splice(0)) {
+        handleMsg(buffered);
+      }
 
       child.stdin?.on('error', (err) => {
         void finish(false, err);
@@ -617,6 +725,9 @@ export class HeliumInferenceManager {
   async dispose() {
     this.disposed = true;
     await this.resetPredictWorker('dispose');
+    if (this.standbyOneShot) {
+      await this._discardStandby(this.standbyOneShot);
+    }
     await this.drainCleanQueue();
   }
 }

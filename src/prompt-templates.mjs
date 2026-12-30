@@ -14,16 +14,13 @@ export function buildPredictPrompt(contextSlice) {
 
 export function buildPolishPrompt(draftText, recentContext = '') {
   const lines = [
-    '你是工程与写作提示词润色器。严禁调用任何工具。',
-    '将用户的口语化草稿润色为更清晰、具体、可直接发给 AI 助手执行的中文指令。',
-    '硬性要求：',
-    '1. 忠实保留用户原意、专有名词、文件路径和全部约束，不编造不存在的需求。',
-    '2. 语言简洁平实，直接输出润色后的指令正文，禁止任何前缀、说明、客套或 Markdown 代码块包裹。',
+    '将下方口语草稿改写为清晰、精炼、可直接执行的中文指令。严禁调用任何工具。',
+    '保留原意与专有名词，不编造需求，直接输出改写正文，不加前缀、解释或代码块。',
   ];
   if (recentContext && recentContext.trim()) {
-    lines.push('', '当前会话背景参考：', recentContext.trim());
+    lines.push('', '上文参考：', recentContext.trim());
   }
-  lines.push('', '待润色草稿：', String(draftText || '').trim());
+  lines.push('', '草稿：', String(draftText || '').trim());
   return lines.join('\n');
 }
 

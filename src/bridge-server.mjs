@@ -456,7 +456,7 @@ export async function startBridgeServer({
           const tp = stateTracker.getTranscriptPathFor(cid);
           if (tp) {
             const rec = await readTranscriptRecords(tp);
-            recentContext = buildContextSlice(buildConversationTurns(rec.records), { maxTurns: 1, maxChars: 1400 });
+            recentContext = buildContextSlice(buildConversationTurns(rec.records), { maxTurns: 1, maxChars: 600 });
           }
         }
         const raw = await helium.polishDraft(buildPolishPrompt(draft, recentContext));

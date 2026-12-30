@@ -398,6 +398,9 @@ export async function startDaemon() {
   }
 
   void helium.drainCleanQueue();
+  if (config.features.draftPolish || config.features.exportHandoff) {
+    helium.prewarmOneShotStandby();
+  }
   await syncTargets();
 }
 

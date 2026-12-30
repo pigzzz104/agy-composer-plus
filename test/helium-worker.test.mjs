@@ -211,3 +211,46 @@ test('润色走独立一次性进程，不与预测共享会话', async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('预热备用一次性进程被润色领用时不重复拉起，用完立即隔离清理', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cp-standby-'));
+  try {
+    const ledger = new SessionLedger({
+      ledgerFile: join(dir, 'ledger.json'),
+      lockFile: join(dir, 'ledger.lock'),
+    });
+    const spawned = [];
+    const manager = new HeliumInferenceManager({
+      workerCwd: join(dir, 'cwd'),
+      ledger,
+      spawnAgyFn: (args, opts) => {
+        spawned.push(opts.task);
+        if (opts.task === 'clean') {
+          const c = new EventEmitter();
+          c.stdout = new PassThrough();
+          c.stderr = new PassThrough();
+          c.stdin = new PassThrough();
+          setImmediate(() => {
+            c.exitCode = 0;
+            c.emit('exit', 0);
+          });
+          return c;
+        }
+        return createMockChild(`standby-cid-${spawned.length}`, () => '极速润色结果');
+      },
+      terminateFn: async (child) => child.kill(),
+    });
+
+    manager.prewarmOneShotStandby();
+    assert.equal(spawned.filter((t) => t === 'standby').length, 1);
+
+    const out = await manager.runIsolatedOneShot('测试草稿', { task: 'polish', rewarm: false });
+    assert.equal(out.text, '极速润色结果');
+    assert.equal(spawned.filter((t) => t === 'polish').length, 0);
+
+    await manager.dispose();
+    assert.equal(ledger.listAll().length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

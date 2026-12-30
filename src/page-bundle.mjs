@@ -1,4 +1,4 @@
-export const BUNDLE_VERSION = '1.3.1';
+export const BUNDLE_VERSION = '1.3.2';
 
 const PAGE_CSS = `
 [data-agy-cp="progress-bar"] {
@@ -169,16 +169,20 @@ const PAGE_CSS = `
 .agy-cp-ghost-badge {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   margin-left: 8px;
   padding: 0 6px;
+  height: 18px;
   border-radius: 5px;
   font-size: 10.5px;
   font-weight: 500;
-  line-height: 1.6;
+  line-height: 1;
   border: 1px solid color-mix(in oklab, var(--border, rgba(148, 163, 184, 0.35)) 95%, transparent);
   background: color-mix(in oklab, var(--card, #ffffff) 50%, transparent);
   color: var(--muted-foreground, #64748b);
-  vertical-align: baseline;
+  vertical-align: middle;
+  transform: translateY(-1px);
+  box-sizing: border-box;
 }
 [data-agy-cp-ghost-host="1"] [data-placeholder],
 [data-agy-cp-ghost-host="1"] .pointer-events-none:not(.agy-cp-ghost) {
@@ -612,18 +616,14 @@ export function buildInjectionExpression({
       return String(editor.innerText || '').replace(/\\u200B/g, '').trim();
     }
 
-    function hasStructuredDraftNodes(editor) {
+    function hasInlineEditorNodes(editor) {
       if (!editor) return false;
       const nonPlain = editor.querySelector('[contenteditable="false"], [data-lexical-mention], [data-mention], img, svg, button, a[href], span[data-lexical-decorator="true"]');
-      if (nonPlain) return true;
-      const card = findComposerCard(editor);
-      if (card) {
-        const attachments = card.querySelectorAll('[data-attachment], [aria-label*="移除"], [aria-label*="Remove"]');
-        if (attachments.length > 0) return true;
-        const cardImgs = Array.from(card.querySelectorAll('img')).filter((img) => !img.closest('button'));
-        if (cardImgs.length > 0) return true;
-      }
-      return false;
+      return Boolean(nonPlain);
+    }
+
+    function hasStructuredDraftNodes(editor) {
+      return hasInlineEditorNodes(editor);
     }
 
     function isPopupMenuVisible(editor) {
@@ -971,7 +971,7 @@ export function buildInjectionExpression({
       const pred = latestState?.prediction;
       const sameConv = Boolean(route.conversationId && latestState?.conversationId === route.conversationId);
       const predKey = pred ? route.conversationId + ':' + pred.turnEpoch + ':' + pred.text : '';
-      const editorEmpty = getEditorPlainText(activeEditor) === '' && !hasStructuredDraftNodes(activeEditor);
+      const editorEmpty = getEditorPlainText(activeEditor) === '' && !hasInlineEditorNodes(activeEditor);
       const shouldShow =
         Boolean(config?.features?.ghostPredict) &&
         sameConv &&
@@ -1836,7 +1836,7 @@ export function buildInjectionExpression({
       if (ev.key === 'Tab' && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
         if (isWritingEditor || Date.now() - lastTabAcceptAt < 250) return;
         if (isComposing || isPopupMenuVisible(activeEditor)) return;
-        if (getEditorPlainText(activeEditor) !== '' || hasStructuredDraftNodes(activeEditor)) return;
+        if (getEditorPlainText(activeEditor) !== '' || hasInlineEditorNodes(activeEditor)) return;
         const route = parseRoute();
         if (!route.conversationId || latestState?.conversationId !== route.conversationId) return;
         const predText = latestState?.prediction?.text || '';
