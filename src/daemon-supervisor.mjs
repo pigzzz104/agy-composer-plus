@@ -60,7 +60,7 @@ export function createDaemonSupervisor({ role = 'mcp', forwardStderr = true, ini
     if (process.versions.electron) {
       childEnv.ELECTRON_RUN_AS_NODE = '1';
     }
-    const child = spawn(process.execPath, [DAEMON_SCRIPT], {
+    const child = spawn(process.execPath, ['--max-semi-space-size=4', DAEMON_SCRIPT], {
       cwd: SRC_DIR,
       windowsHide: true,
       stdio: ['pipe', 'ignore', forwardStderr ? 'pipe' : 'ignore'],
@@ -124,7 +124,7 @@ export function createDaemonSupervisor({ role = 'mcp', forwardStderr = true, ini
         // 忽略强杀异常
       }
       finish();
-    }, 1800);
+    }, 2600);
     forceTimer.unref?.();
 
     child.once('exit', () => {

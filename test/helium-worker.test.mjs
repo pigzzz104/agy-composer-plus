@@ -254,3 +254,85 @@ test('预热备用一次性进程被润色领用时不重复拉起，用完立�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('预热备用进程异步 ENOENT 触发安全降级与退避，且 dispose 终止全部执行中的一次性任务', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cp-dispose-'));
+  try {
+    const ledger = new SessionLedger({
+      ledgerFile: join(dir, 'ledger.json'),
+      lockFile: join(dir, 'ledger.lock'),
+    });
+    let spawnCount = 0;
+    const terminated = [];
+
+    const errManager = new HeliumInferenceManager({
+      workerCwd: join(dir, 'cwd'),
+      ledger,
+      spawnAgyFn: () => {
+        spawnCount += 1;
+        const c = new EventEmitter();
+        c.pid = 999800 + spawnCount;
+        c.exitCode = null;
+        c.signalCode = null;
+        c.stdin = new PassThrough();
+        c.stdout = new PassThrough();
+        c.stderr = new PassThrough();
+        c.kill = () => {
+          c.exitCode = 1;
+          c.emit('exit', 1);
+        };
+        setImmediate(() => c.emit('error', Object.assign(new Error('spawn agy ENOENT'), { code: 'ENOENT' })));
+        return c;
+      },
+      terminateFn: async (child) => {
+        terminated.push(child.pid);
+        child.kill();
+      },
+    });
+
+    errManager.prewarmOneShotStandby();
+    await new Promise((r) => setTimeout(r, 30));
+    errManager.prewarmOneShotStandby();
+    assert.equal(spawnCount, 1);
+    await errManager.dispose();
+
+    const activeManager = new HeliumInferenceManager({
+      workerCwd: join(dir, 'cwd2'),
+      ledger,
+      spawnAgyFn: (_args, opts) => {
+        const c = new EventEmitter();
+        c.pid = 999850 + terminated.length;
+        c.exitCode = null;
+        c.signalCode = null;
+        c.stdin = new PassThrough();
+        c.stdout = new PassThrough();
+        c.stderr = new PassThrough();
+        c.kill = () => {
+          if (c.exitCode === null) {
+            c.exitCode = 0;
+            c.emit('exit', 0);
+          }
+        };
+        if (opts.task === 'clean') {
+          setImmediate(() => c.kill());
+        }
+        return c;
+      },
+      terminateFn: async (child) => {
+        terminated.push(child.pid);
+        child.kill();
+      },
+    });
+
+    const beforeTerm = terminated.length;
+    const p1 = activeManager.predictOneShot('p1').catch(() => 'aborted');
+    const p2 = activeManager.polishDraft('p2').catch(() => 'aborted');
+    await new Promise((r) => setTimeout(r, 15));
+    await activeManager.dispose();
+    assert.equal(await p1, 'aborted');
+    assert.equal(await p2, 'aborted');
+    assert.ok(terminated.length - beforeTerm >= 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

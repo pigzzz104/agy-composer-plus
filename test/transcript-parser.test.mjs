@@ -10,6 +10,7 @@ import {
   extractCleanUserText,
   formatCleanMarkdown,
   formatHandoffMessage,
+  readRecentTranscriptTurns,
   readTranscriptRecords,
 } from '../src/transcript-parser.mjs';
 
@@ -91,4 +92,29 @@ test('预测上下文切片优先完整保留最新一轮结论，不被上一�
   assert.match(predictSlice, /观察图片查看器遮挡是否已解除/);
   assert.doesNotMatch(predictSlice, /正在执行实测与提交准备/);
   assert.doesNotMatch(predictSlice, /\/compact/);
+});
+
+test('readRecentTranscriptTurns 尾部读取大日志准确提取最新轮次并命中缓存', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cp-tail-'));
+  try {
+    const fp = join(dir, 'transcript.jsonl');
+    const lines = [];
+    for (let i = 1; i <= 40; i++) {
+      lines.push(JSON.stringify({ source: 'USER_EXPLICIT', type: 'USER_INPUT', content: `<USER_REQUEST>\n第 ${i} 轮提问 ${'x'.repeat(200)}\n</USER_REQUEST>` }));
+      lines.push(JSON.stringify({ source: 'MODEL', type: 'PLANNER_RESPONSE', content: `第 ${i} 轮最终结论 ${'y'.repeat(400)}` }));
+    }
+    writeFileSync(fp, lines.join('\n'), 'utf8');
+
+    const res1 = await readRecentTranscriptTurns(fp, { maxTailBytes: 4096, minCompletedTurns: 2 });
+    assert.equal(res1.ok, true);
+    assert.ok(res1.turns.length >= 2);
+    const last = res1.turns[res1.turns.length - 1];
+    assert.match(last.user, /第 40 轮提问/);
+    assert.match(last.finalAssistant, /第 40 轮最终结论/);
+
+    const res2 = await readRecentTranscriptTurns(fp, { maxTailBytes: 4096, minCompletedTurns: 2 });
+    assert.equal(res2.turns, res1.turns);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

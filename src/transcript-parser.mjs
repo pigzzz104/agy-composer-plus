@@ -1,5 +1,9 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { open as fsOpen, readFile as fsReadFile, stat as fsStat } from 'node:fs/promises';
 import { resolveTranscriptCandidates } from './paths.mjs';
+
+const RECENT_TURNS_CACHE_MAX = 12;
+const recentTurnsCache = new Map();
 
 function delayMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -85,17 +89,17 @@ export async function readTranscriptRecords(transcriptPath, { retryDelayMs = 150
   if (!transcriptPath || !existsSync(transcriptPath)) {
     return { ok: false, path: transcriptPath || '', records: [], skippedLines: 0, mtimeMs: 0, size: 0 };
   }
-  const readOnce = () => {
-    const stat = statSync(transcriptPath);
-    const raw = readFileSync(transcriptPath, 'utf8');
+  const readOnce = async () => {
+    const stat = await fsStat(transcriptPath);
+    const raw = await fsReadFile(transcriptPath, 'utf8');
     const parsed = parseJsonlSnapshot(raw);
     return { ...parsed, mtimeMs: stat.mtimeMs, size: stat.size };
   };
 
-  let snap = readOnce();
+  let snap = await readOnce();
   if (snap.lastLineBroken && retryDelayMs > 0) {
     await delayMs(retryDelayMs);
-    snap = readOnce();
+    snap = await readOnce();
   }
   return {
     ok: true,
@@ -105,6 +109,87 @@ export async function readTranscriptRecords(transcriptPath, { retryDelayMs = 150
     mtimeMs: snap.mtimeMs,
     size: snap.size,
   };
+}
+
+async function readTailText(filePath, fileSize, maxBytes) {
+  if (fileSize <= maxBytes) {
+    return { text: await fsReadFile(filePath, 'utf8'), isPartial: false };
+  }
+  const startOffset = Math.max(0, fileSize - maxBytes);
+  const length = fileSize - startOffset;
+  const fh = await fsOpen(filePath, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(length);
+    const { bytesRead } = await fh.read(buf, 0, length, startOffset);
+    let text = buf.subarray(0, bytesRead).toString('utf8');
+    const firstNl = text.indexOf('\n');
+    if (firstNl >= 0) {
+      text = text.slice(firstNl + 1);
+    }
+    return { text, isPartial: true };
+  } finally {
+    await fh.close();
+  }
+}
+
+function setRecentTurnsCache(key, value) {
+  if (recentTurnsCache.has(key)) {
+    recentTurnsCache.delete(key);
+  }
+  recentTurnsCache.set(key, value);
+  if (recentTurnsCache.size > RECENT_TURNS_CACHE_MAX) {
+    const oldest = recentTurnsCache.keys().next().value;
+    if (oldest !== undefined) recentTurnsCache.delete(oldest);
+  }
+}
+
+export async function readRecentTranscriptTurns(
+  transcriptPath,
+  { maxTailBytes = 256 * 1024, minCompletedTurns = 2, retryDelayMs = 150 } = {}
+) {
+  if (!transcriptPath || !existsSync(transcriptPath)) {
+    return { ok: false, path: transcriptPath || '', turns: [], mtimeMs: 0, size: 0 };
+  }
+  let stat;
+  try {
+    stat = await fsStat(transcriptPath);
+  } catch {
+    return { ok: false, path: transcriptPath, turns: [], mtimeMs: 0, size: 0 };
+  }
+
+  const cached = recentTurnsCache.get(transcriptPath);
+  if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs && cached.maxTailBytes >= maxTailBytes) {
+    return { ok: true, path: transcriptPath, turns: cached.turns, mtimeMs: stat.mtimeMs, size: stat.size };
+  }
+
+  const readChunkTurns = async (limitBytes) => {
+    const { text, isPartial } = await readTailText(transcriptPath, stat.size, limitBytes);
+    let parsed = parseJsonlSnapshot(text);
+    if (parsed.lastLineBroken && retryDelayMs > 0) {
+      await delayMs(retryDelayMs);
+      const refreshedStat = await fsStat(transcriptPath);
+      stat = refreshedStat;
+      const retryRead = await readTailText(transcriptPath, stat.size, limitBytes);
+      parsed = parseJsonlSnapshot(retryRead.text);
+    }
+    const turns = buildConversationTurns(parsed.records);
+    return { turns, isPartial };
+  };
+
+  let result = await readChunkTurns(maxTailBytes);
+  const completedCount = (list) => list.filter((t) => String(t.finalAssistant || t.assistant || '').trim().length > 0).length;
+  if (result.isPartial && completedCount(result.turns) < minCompletedTurns && stat.size > maxTailBytes) {
+    const widerBytes = Math.min(stat.size, Math.max(maxTailBytes * 4, 1024 * 1024));
+    result = await readChunkTurns(widerBytes);
+  }
+
+  setRecentTurnsCache(transcriptPath, {
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+    maxTailBytes,
+    turns: result.turns,
+  });
+  return { ok: true, path: transcriptPath, turns: result.turns, mtimeMs: stat.mtimeMs, size: stat.size };
 }
 
 export function buildConversationTurns(records) {

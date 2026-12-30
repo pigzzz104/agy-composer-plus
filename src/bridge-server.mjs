@@ -9,6 +9,7 @@ import {
   buildHandoffInputSlice,
   formatCleanMarkdown,
   formatHandoffMessage,
+  readRecentTranscriptTurns,
   readTranscriptRecords,
 } from './transcript-parser.mjs';
 import {
@@ -226,6 +227,7 @@ export async function startBridgeServer({
   onYieldRequested = null,
   onTriggerPredict = null,
   onPrewarmPredict = null,
+  onTargetHeartbeat = null,
   exportsDir = EXPORTS_DIR,
   handoffsDir = HANDOFFS_DIR,
   pickSavePathFn = pickSaveMarkdownPath,
@@ -367,13 +369,16 @@ export async function startBridgeServer({
       if (pathname === '/api/heartbeat' && method === 'POST') {
         const body = await readJsonBody(req);
         const cfg = getConfig();
-        const hbRes = stateTracker.recordFrontendHeartbeat(body);
+        const tid = String(body.targetId || '').trim();
+        if (tid && typeof onTargetHeartbeat === 'function') {
+          onTargetHeartbeat(tid);
+        }
+        const hbRes = stateTracker.recordFrontendHeartbeat(body, { staleWarnSec: cfg.staleWarnSec });
         const cid = String(body.conversationId || '').trim();
         if (hbRes?.shouldPredict && cfg.features.ghostPredict && typeof onTriggerPredict === 'function') {
           onTriggerPredict(cid, hbRes.turnEpoch);
         }
-        const state = stateTracker.getSnapshot(cid, { staleWarnSec: cfg.staleWarnSec });
-        const tid = String(body.targetId || '').trim();
+        const state = hbRes?.snapshot || stateTracker.getSnapshot(cid, { staleWarnSec: cfg.staleWarnSec });
         const proj = String(body.project || '').trim();
         const pendingHandoff = handoffRegistry.peekForTarget({
           targetId: tid,
@@ -455,8 +460,10 @@ export async function startBridgeServer({
         if (cid) {
           const tp = stateTracker.getTranscriptPathFor(cid);
           if (tp) {
-            const rec = await readTranscriptRecords(tp);
-            recentContext = buildContextSlice(buildConversationTurns(rec.records), { maxTurns: 1, maxChars: 600 });
+            const recent = await readRecentTranscriptTurns(tp, { maxTailBytes: 128 * 1024, minCompletedTurns: 1 });
+            if (recent.ok) {
+              recentContext = buildContextSlice(recent.turns, { maxTurns: 1, maxChars: 600 });
+            }
           }
         }
         const raw = await helium.polishDraft(buildPolishPrompt(draft, recentContext));

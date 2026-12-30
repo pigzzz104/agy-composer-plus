@@ -419,3 +419,49 @@ test('页面注入与卸载脚本编译语法合法', () => {
   assert.doesNotThrow(() => new Function(expr));
   assert.doesNotThrow(() => new Function(buildDisposeExpression('inst-1')));
 });
+
+test('孤立 pendingStop 会话在切走窗口后可被自动回收，不挤爆新绑定会话', () => {
+  let now = 500_000;
+  const tracker = new StateTracker({ nowFn: () => now, findTranscriptFn: () => '' });
+  for (let i = 0; i < 50; i++) {
+    const cid = `orphan-${String(i).padStart(4, '0')}`;
+    tracker.recordHookEvent({ conversationId: cid, hookEventName: 'PreInvocation' });
+    tracker.recordHookEvent({ conversationId: cid, hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL' });
+    now += 10;
+  }
+
+  now += 1000;
+  const activeCid = 'active-main-session';
+  tracker.bindTargetConversation('t-main', activeCid);
+  const hb = tracker.recordFrontendHeartbeat(
+    { targetId: 't-main', conversationId: activeCid, stopButtonPresent: true, agentWorkingDom: true },
+    { staleWarnSec: 20 }
+  );
+  assert.equal(hb.snapshot.phase, 'running');
+  assert.equal(tracker.getSnapshot(activeCid, { staleWarnSec: 20 }).phase, 'running');
+});
+
+test('页面隐藏心跳不误杀运行中任务，且允许已到确认窗的 Stop 正常收尾触发预测', () => {
+  let now = 600_000;
+  const tracker = new StateTracker({ nowFn: () => now, findTranscriptFn: () => '' });
+  const cid = 'hidden-tab-session';
+  tracker.bindTargetConversation('t-hidden', cid);
+  tracker.recordHookEvent({ conversationId: cid, hookEventName: 'PreInvocation' });
+
+  now += 5000;
+  const hbRunning = tracker.recordFrontendHeartbeat(
+    { targetId: 't-hidden', conversationId: cid, hidden: true },
+    { staleWarnSec: 15 }
+  );
+  assert.equal(hbRunning.snapshot.phase, 'running');
+  assert.equal(hbRunning.shouldPredict, false);
+
+  tracker.recordHookEvent({ conversationId: cid, hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL' });
+  now += 600;
+  const hbDone = tracker.recordFrontendHeartbeat(
+    { targetId: 't-hidden', conversationId: cid, hidden: true },
+    { staleWarnSec: 15 }
+  );
+  assert.equal(hbDone.snapshot.phase, 'idle');
+  assert.equal(hbDone.shouldPredict, true);
+});

@@ -17,6 +17,8 @@ const MAX_STDERR_BYTES = 8 * 1024;
 const PREDICT_TIMEOUT_MS = 18_000;
 const POLISH_TIMEOUT_MS = 28_000;
 const HANDOFF_TIMEOUT_MS = 45_000;
+const STANDBY_IDLE_TIMEOUT_MS = 60_000;
+const SPAWN_ERROR_COOLDOWN_MS = 60_000;
 
 function readLedgerRaw(ledgerFile) {
   try {
@@ -198,6 +200,8 @@ export class HeliumInferenceManager {
     this.predictWorkerEpoch = 0;
     this.predictTail = Promise.resolve();
     this.standbyOneShot = null;
+    this.activeOneShots = new Set();
+    this.spawnCooldownUntilMs = 0;
     this.cleanPromise = null;
     this.cleanRequestedAgain = false;
     this.disposed = false;
@@ -489,6 +493,14 @@ export class HeliumInferenceManager {
       }
     });
 
+    child.on('error', () => {
+      entry.closed = true;
+      this.spawnCooldownUntilMs = Date.now() + SPAWN_ERROR_COOLDOWN_MS;
+      if (!entry.claimed) {
+        void this._discardStandby(entry);
+      }
+    });
+
     child.on('exit', () => {
       entry.closed = true;
       if (entry.idleTimer) {
@@ -526,15 +538,22 @@ export class HeliumInferenceManager {
 
   prewarmOneShotStandby() {
     if (this.disposed) return;
+    if (Date.now() < this.spawnCooldownUntilMs) return;
     if (this.standbyOneShot && !this.standbyOneShot.closed && !this.standbyOneShot.claimed) {
       return;
     }
     const entry = this._spawnFreshOneShot('standby');
     entry.idleTimer = setTimeout(() => {
       void this._discardStandby(entry);
-    }, this.idleTimeoutMs);
+    }, Math.min(this.idleTimeoutMs, STANDBY_IDLE_TIMEOUT_MS));
     entry.idleTimer.unref?.();
     this.standbyOneShot = entry;
+  }
+
+  async discardStandbyIfUnused() {
+    if (this.standbyOneShot && !this.standbyOneShot.claimed) {
+      await this._discardStandby(this.standbyOneShot);
+    }
   }
 
   _takeStandbyOrSpawn(task) {
@@ -553,7 +572,7 @@ export class HeliumInferenceManager {
     return fresh;
   }
 
-  async runIsolatedOneShot(promptText, { task = 'polish', timeoutMs = POLISH_TIMEOUT_MS, rewarm = true } = {}) {
+  async runIsolatedOneShot(promptText, { task = 'polish', timeoutMs = POLISH_TIMEOUT_MS, rewarm = false } = {}) {
     if (this.disposed) throw new Error('HeliumInferenceManager disposed');
     const entry = this._takeStandbyOrSpawn(task);
     const { child, getStderr } = entry;
@@ -562,11 +581,15 @@ export class HeliumInferenceManager {
     return await new Promise((resolve, reject) => {
       let settled = false;
       let timer = null;
+      let activeRecord = null;
 
       const finish = async (ok, val) => {
         if (settled) return;
         settled = true;
         entry.messageListener = null;
+        if (activeRecord) {
+          this.activeOneShots.delete(activeRecord);
+        }
         if (timer) clearTimeout(timer);
         await this.terminateFn(child, { platform: this.platform, graceMs: 600 });
         const finalCid = cliConversationId || entry.cliConversationId;
@@ -574,13 +597,18 @@ export class HeliumInferenceManager {
           this.ledger.markPendingClean(finalCid);
           void this.drainCleanQueue();
         }
-        if (rewarm && !this.disposed) {
+        if (rewarm && !this.disposed && ok) {
           const t = setTimeout(() => this.prewarmOneShotStandby(), 400);
           t.unref?.();
         }
         if (ok) resolve(val);
         else reject(val);
       };
+
+      activeRecord = {
+        cancel: () => finish(false, new Error(`${task} aborted on dispose`)),
+      };
+      this.activeOneShots.add(activeRecord);
 
       timer = setTimeout(() => {
         void finish(false, new Error(`${task} request timeout`));
@@ -620,6 +648,7 @@ export class HeliumInferenceManager {
       });
 
       child.on('error', (err) => {
+        this.spawnCooldownUntilMs = Date.now() + SPAWN_ERROR_COOLDOWN_MS;
         void finish(false, err);
       });
 
@@ -640,15 +669,15 @@ export class HeliumInferenceManager {
   }
 
   predictOneShot(promptText, { timeoutMs = PREDICT_TIMEOUT_MS } = {}) {
-    return this.runIsolatedOneShot(promptText, { task: 'predict', timeoutMs, rewarm: true });
+    return this.runIsolatedOneShot(promptText, { task: 'predict', timeoutMs, rewarm: false });
   }
 
   polishDraft(promptText) {
-    return this.runIsolatedOneShot(promptText, { task: 'polish', timeoutMs: POLISH_TIMEOUT_MS });
+    return this.runIsolatedOneShot(promptText, { task: 'polish', timeoutMs: POLISH_TIMEOUT_MS, rewarm: true });
   }
 
   generateHandoff(promptText) {
-    return this.runIsolatedOneShot(promptText, { task: 'handoff', timeoutMs: HANDOFF_TIMEOUT_MS });
+    return this.runIsolatedOneShot(promptText, { task: 'handoff', timeoutMs: HANDOFF_TIMEOUT_MS, rewarm: false });
   }
 
   drainCleanQueue() {
@@ -728,10 +757,12 @@ export class HeliumInferenceManager {
 
   async dispose() {
     this.disposed = true;
-    await this.resetPredictWorker('dispose');
-    if (this.standbyOneShot) {
-      await this._discardStandby(this.standbyOneShot);
-    }
+    const inflight = Array.from(this.activeOneShots).map((rec) => rec.cancel().catch(() => {}));
+    await Promise.all([
+      this.resetPredictWorker('dispose'),
+      this.standbyOneShot ? this._discardStandby(this.standbyOneShot) : Promise.resolve(),
+      ...inflight,
+    ]);
     await this.drainCleanQueue();
   }
 }

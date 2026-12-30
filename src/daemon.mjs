@@ -13,12 +13,14 @@ import { resolveLeaseFilePath, resolveLeaseLockPath, resolveTakeoverLockPath, RU
 import { atomicWriteFileSync, ensureDirSync, isPidAlive, withFileLockSync } from './platform-helpers.mjs';
 import { buildPredictPrompt, sanitizePredictionOutput } from './prompt-templates.mjs';
 import { StateTracker } from './state-tracker.mjs';
-import { buildConversationTurns, buildPredictContextSlice, readTranscriptRecords } from './transcript-parser.mjs';
+import { buildPredictContextSlice, readRecentTranscriptTurns } from './transcript-parser.mjs';
 
 export const STANDBY_EXIT_CODE = 75;
 const LEASE_TTL_MS = 25_000;
 const LEASE_RENEW_INTERVAL_MS = 8_000;
-const SYNC_INTERVAL_MS = 3_500;
+const SYNC_FAST_INTERVAL_MS = 3_500;
+const SYNC_STABLE_INTERVAL_MS = 10_000;
+const HEARTBEAT_FRESH_SKIP_PROBE_MS = 15_000;
 const CLEAN_DRAIN_INTERVAL_MS = 60_000;
 
 function readJsonSafe(filePath) {
@@ -200,6 +202,7 @@ export async function startDaemon() {
 
   const allowedOrigins = new Set();
   const injectedTargets = new Map();
+  const lastHeartbeatByTarget = new Map();
   const inFlightPredictTurns = new Map();
   let shuttingDown = false;
   let bridge = null;
@@ -216,9 +219,9 @@ export async function startDaemon() {
         if (!transcriptPath) return;
         let turns = [];
         for (let attempt = 0; attempt < 3; attempt++) {
-          const snap = await readTranscriptRecords(transcriptPath);
+          const snap = await readRecentTranscriptTurns(transcriptPath, { maxTailBytes: 256 * 1024, minCompletedTurns: 2 });
           if (!snap.ok) return;
-          turns = buildConversationTurns(snap.records);
+          turns = snap.turns;
           const lastTurn = turns[turns.length - 1];
           const waitingFlush =
             lastTurn &&
@@ -256,6 +259,9 @@ export async function startDaemon() {
         maxTurnsPerWorker: config.maxTurnsPerWorker,
         idleTimeoutMs: config.idleTimeoutMin * 60 * 1000,
       });
+      if (!config.features.ghostPredict && !config.features.draftPolish && !config.features.exportHandoff) {
+        void helium.discardStandbyIfUnused();
+      }
       return config;
     },
     stateTracker,
@@ -270,6 +276,9 @@ export async function startDaemon() {
       if (!shuttingDown && config.features.ghostPredict) {
         helium.prewarmOneShotStandby();
       }
+    },
+    onTargetHeartbeat: (tid) => {
+      if (tid) lastHeartbeatByTarget.set(tid, Date.now());
     },
   });
 
@@ -288,12 +297,28 @@ export async function startDaemon() {
   }
 
   let syncing = false;
+  let syncTimer = null;
+  let nextSyncDelayMs = SYNC_FAST_INTERVAL_MS;
+
+  function scheduleNextSync(delayMs = nextSyncDelayMs) {
+    if (shuttingDown) return;
+    if (syncTimer) clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => {
+      syncTimer = null;
+      void syncTargets();
+    }, delayMs);
+    syncTimer.unref?.();
+  }
+
   async function syncTargets() {
     if (shuttingDown || syncing) return;
     syncing = true;
+    let hadChangeOrIssue = false;
     try {
       const discovered = await discoverAntigravityTargets();
       const liveIds = new Set();
+      const now = Date.now();
+      const tasks = [];
 
       for (const target of discovered.targets) {
         liveIds.add(target.targetId);
@@ -301,28 +326,17 @@ export async function startDaemon() {
 
         const prev = injectedTargets.get(target.targetId);
         const needInject = !prev || prev.wsUrl !== target.wsUrl;
-        if (needInject) {
-          const expr = buildInjectionExpression({
-            bridgePort: bridge.port,
-            bridgeToken: bridge.token,
-            daemonInstanceId: instanceId,
-            targetId: target.targetId,
-            config,
-          });
-          try {
-            await evaluateOnTarget(target.wsUrl, expr, 4500);
-            injectedTargets.set(target.targetId, { wsUrl: target.wsUrl, injectedAtMs: Date.now() });
-          } catch {
-            // 等待下一轮巡检重试
-          }
-        } else {
-          try {
-            const probe = await evaluateOnTarget(
-              target.wsUrl,
-              `Boolean(window.__AGY_CP__ && window.__AGY_CP__.version === ${JSON.stringify(BUNDLE_VERSION)} && window.__AGY_CP__.daemonInstanceId === ${JSON.stringify(instanceId)})`,
-              2000
-            );
-            if (probe?.result?.result?.value !== true) {
+        const lastHb = lastHeartbeatByTarget.get(target.targetId) || 0;
+        const heartbeatFresh = !needInject && lastHb > 0 && now - lastHb < HEARTBEAT_FRESH_SKIP_PROBE_MS;
+
+        if (heartbeatFresh) {
+          continue;
+        }
+
+        tasks.push(
+          (async () => {
+            if (needInject) {
+              hadChangeOrIssue = true;
               const expr = buildInjectionExpression({
                 bridgePort: bridge.port,
                 bridgeToken: bridge.token,
@@ -330,23 +344,58 @@ export async function startDaemon() {
                 targetId: target.targetId,
                 config,
               });
-              await evaluateOnTarget(target.wsUrl, expr, 4500);
-              injectedTargets.set(target.targetId, { wsUrl: target.wsUrl, injectedAtMs: Date.now() });
+              try {
+                await evaluateOnTarget(target.wsUrl, expr, 4500);
+                injectedTargets.set(target.targetId, { wsUrl: target.wsUrl, injectedAtMs: Date.now() });
+              } catch {
+                // 等待下一轮巡检重试
+              }
+              return;
             }
-          } catch {
-            injectedTargets.delete(target.targetId);
-          }
-        }
+            try {
+              const probe = await evaluateOnTarget(
+                target.wsUrl,
+                `Boolean(window.__AGY_CP__ && window.__AGY_CP__.version === ${JSON.stringify(BUNDLE_VERSION)} && window.__AGY_CP__.daemonInstanceId === ${JSON.stringify(instanceId)})`,
+                2000
+              );
+              if (probe?.result?.result?.value !== true) {
+                hadChangeOrIssue = true;
+                const expr = buildInjectionExpression({
+                  bridgePort: bridge.port,
+                  bridgeToken: bridge.token,
+                  daemonInstanceId: instanceId,
+                  targetId: target.targetId,
+                  config,
+                });
+                await evaluateOnTarget(target.wsUrl, expr, 4500);
+                injectedTargets.set(target.targetId, { wsUrl: target.wsUrl, injectedAtMs: Date.now() });
+              }
+            } catch {
+              hadChangeOrIssue = true;
+              injectedTargets.delete(target.targetId);
+            }
+          })()
+        );
+      }
+
+      if (tasks.length > 0) {
+        await Promise.all(tasks);
       }
 
       for (const tid of Array.from(injectedTargets.keys())) {
         if (!liveIds.has(tid)) {
+          hadChangeOrIssue = true;
           injectedTargets.delete(tid);
+          lastHeartbeatByTarget.delete(tid);
           stateTracker.unbindTarget(tid);
         }
       }
+
+      const allHealthy = discovered.targets.length > 0 && !hadChangeOrIssue;
+      nextSyncDelayMs = allHealthy ? SYNC_STABLE_INTERVAL_MS : SYNC_FAST_INTERVAL_MS;
     } finally {
       syncing = false;
+      scheduleNextSync(nextSyncDelayMs);
     }
   }
 
@@ -359,12 +408,8 @@ export async function startDaemon() {
   }, LEASE_RENEW_INTERVAL_MS);
   leaseTimer.unref?.();
 
-  const syncTimer = setInterval(() => {
-    void syncTargets();
-  }, SYNC_INTERVAL_MS);
-  syncTimer.unref?.();
-
   const cleanTimer = setInterval(() => {
+    stateTracker.sweepStaleSessions();
     void helium.drainCleanQueue();
   }, CLEAN_DRAIN_INTERVAL_MS);
   cleanTimer.unref?.();
@@ -373,19 +418,19 @@ export async function startDaemon() {
     if (shuttingDown) return;
     shuttingDown = true;
     clearInterval(leaseTimer);
-    clearInterval(syncTimer);
+    if (syncTimer) clearTimeout(syncTimer);
     clearInterval(cleanTimer);
 
-    if (disposePages) {
-      const disposeExpr = buildDisposeExpression(instanceId);
-      await Promise.all(
-        Array.from(injectedTargets.values()).map((entry) =>
-          evaluateOnTarget(entry.wsUrl, disposeExpr, 1500).catch(() => {})
+    const disposeExpr = disposePages ? buildDisposeExpression(instanceId) : '';
+    const pageCleanup = disposePages
+      ? Promise.all(
+          Array.from(injectedTargets.values()).map((entry) =>
+            evaluateOnTarget(entry.wsUrl, disposeExpr, 1200).catch(() => {})
+          )
         )
-      );
-    }
+      : Promise.resolve();
 
-    await helium.dispose().catch(() => {});
+    await Promise.all([pageCleanup, helium.dispose().catch(() => {})]);
     await bridge.close().catch(() => {});
     releaseOwnLease(leasePath, instanceId);
     process.exit(exitCode);
@@ -409,9 +454,6 @@ export async function startDaemon() {
   }
 
   void helium.drainCleanQueue();
-  if (config.features.ghostPredict || config.features.draftPolish || config.features.exportHandoff) {
-    helium.prewarmOneShotStandby();
-  }
   await syncTargets();
 }
 

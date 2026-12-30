@@ -1,5 +1,4 @@
 import { existsSync, readFileSync } from 'node:fs';
-import http from 'node:http';
 import { basename } from 'node:path';
 import { resolveLeaseFilePath } from '../src/paths.mjs';
 
@@ -52,7 +51,8 @@ function readLease() {
   }
 }
 
-function postHookEvent(port, token, payload) {
+async function postHookEvent(port, token, payload) {
+  const { default: http } = await import('node:http');
   return new Promise((resolve) => {
     const body = Buffer.from(JSON.stringify(payload), 'utf8');
     const req = http.request(

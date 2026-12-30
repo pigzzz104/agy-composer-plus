@@ -1,4 +1,4 @@
-export const BUNDLE_VERSION = '1.4.5';
+export const BUNDLE_VERSION = '1.5.0';
 
 const PAGE_CSS = `
 :root,
@@ -586,6 +586,10 @@ export function buildInjectionExpression({
     let activeProgressBar = null;
     let activeActionBanner = null;
     let activeGhostEl = null;
+    let cachedMainViewport = null;
+    let domDirty = true;
+    let lastDomScanResult = null;
+    let viewUpdateRaf = 0;
     let lastProgressKey = '';
     let lastGhostKey = '';
     let mountScheduled = false;
@@ -707,6 +711,9 @@ export function buildInjectionExpression({
     }
 
     function findMainViewport(editor) {
+      if (cachedMainViewport && cachedMainViewport.isConnected && !isAuxiliaryOrBranchNode(cachedMainViewport)) {
+        return cachedMainViewport;
+      }
       const convView =
         editor?.closest?.('[data-testid="conversation-view"]') ||
         findMainConversationView();
@@ -714,8 +721,14 @@ export function buildInjectionExpression({
       const vps = Array.from(convView.querySelectorAll('[data-testid="autoscroll-viewport"]')).filter(
         (vp) => !vp.closest('[data-agy-cp]') && !isAuxiliaryOrBranchNode(vp)
       );
-      if (vps.length === 0) return convView;
-      if (vps.length === 1) return vps[0];
+      if (vps.length === 0) {
+        cachedMainViewport = convView;
+        return convView;
+      }
+      if (vps.length === 1) {
+        cachedMainViewport = vps[0];
+        return vps[0];
+      }
       const composer = findComposerOuter(findComposerCard(editor));
       const compRect = composer?.getBoundingClientRect?.();
       if (compRect && compRect.width > 0) {
@@ -723,8 +736,12 @@ export function buildInjectionExpression({
           const r = vp.getBoundingClientRect();
           return r.width > 0 && Math.abs(r.left - compRect.left) < 160;
         });
-        if (matched) return matched;
+        if (matched) {
+          cachedMainViewport = matched;
+          return matched;
+        }
       }
+      cachedMainViewport = vps[0];
       return vps[0];
     }
 
@@ -918,25 +935,9 @@ export function buildInjectionExpression({
       }
     }
 
-    function computeFilteredConversationCharCount() {
-      const root = findMainViewport(activeEditor) || findMainConversationView();
-      if (!root) return 0;
-      const composer = findComposerOuter(findComposerCard(activeEditor));
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-      let totalChars = 0;
-      let node;
-      while ((node = walker.nextNode())) {
-        const parent = node.parentElement;
-        if (!parent) continue;
-        if (parent.closest('[data-agy-cp]') || isAuxiliaryOrBranchNode(parent)) continue;
-        if (parent.closest('button[data-testid="thinking-collapsible-trigger"]')) continue;
-        if (composer && composer.contains(parent)) continue;
-        const txt = String(node.nodeValue || '').trim();
-        if (!txt) continue;
-        if (/^(?:正在思考|思考了|思考中|thinking|thought for|running|已耗时)\\b/i.test(txt)) continue;
-        totalChars += txt.length;
-      }
-      return totalChars;
+    function computeActiveTurnCharCount(latestResp) {
+      if (!latestResp || !latestResp.isConnected) return 0;
+      return String(latestResp.textContent || '').trim().length;
     }
 
     function isBlockingOverlayOpen() {
@@ -977,7 +978,7 @@ export function buildInjectionExpression({
       );
       if (explicitNodes.length > 0) {
         let len = 0;
-        for (const el of explicitNodes) len += String(el.innerText || '').trim().length;
+        for (const el of explicitNodes) len += String(el.textContent || '').trim().length;
         return len;
       }
 
@@ -1012,45 +1013,103 @@ export function buildInjectionExpression({
         if (subChildren.length > 0 && subChildren.some((sc) => isWorkBlock(sc))) {
           for (const sc of subChildren) {
             if (!isWorkBlock(sc) && !isAuxiliaryOrBranchNode(sc)) {
-              total += String(sc.innerText || '').trim().length;
+              total += String(sc.textContent || '').trim().length;
             }
           }
         } else if (!isWorkBlock(child)) {
-          total += String(child.innerText || '').trim().length;
+          total += String(child.textContent || '').trim().length;
         }
       }
       return total;
     }
 
-    function readDomStepsAndStage(composerCard) {
-      let stepsDone = 0;
-      let stepsTotal = 0;
-      let activeStepTitle = '';
+    function readDomStepsAndStage(composerCard, { stopButtonPresent = false } = {}) {
+      const emptyResult = {
+        stepsDone: 0,
+        stepsTotal: 0,
+        activeStepTitle: '',
+        agentWorkingDom: false,
+        domFocusLabel: '',
+        domStageHint: '',
+        runningToolCount: 0,
+        thinkingActive: false,
+        thinkingExpanded: false,
+        thinkingCharCount: 0,
+        responseCharCount: 0,
+        waitingForUser: false,
+        waitingLabel: '',
+        activeCharCount: 0,
+      };
+
+      if (!domDirty && !stopButtonPresent && latestState?.phase !== 'running' && lastDomScanResult) {
+        return lastDomScanResult;
+      }
 
       const mainRoot = findMainViewport(activeEditor);
       if (!mainRoot) {
-        return {
-          stepsDone: 0,
-          stepsTotal: 0,
-          activeStepTitle: '',
-          agentWorkingDom: false,
-          domFocusLabel: '',
-          domStageHint: '',
-          runningToolCount: 0,
-          thinkingActive: false,
-          thinkingExpanded: false,
-          thinkingCharCount: 0,
-          responseCharCount: 0,
-          waitingForUser: false,
-          waitingLabel: '',
-        };
+        lastDomScanResult = emptyResult;
+        domDirty = false;
+        return emptyResult;
       }
 
-      const userMsgs = Array.from(
-        mainRoot.querySelectorAll('[data-testid="user-message"], button[aria-label="撤销到此处"], button[aria-label="Undo to here"]')
-      ).filter((el) => !el.closest('[data-agy-cp]') && !isAuxiliaryOrBranchNode(el));
-      const lastUserAnchor = userMsgs.length > 0 ? userMsgs[userMsgs.length - 1] : null;
+      const userMsgs = mainRoot.querySelectorAll('[data-testid="user-message"], button[aria-label="撤销到此处"], button[aria-label="Undo to here"]');
+      let lastUserAnchor = null;
+      for (let i = userMsgs.length - 1; i >= 0; i--) {
+        const el = userMsgs[i];
+        if (!el.closest('[data-agy-cp]') && !isAuxiliaryOrBranchNode(el)) {
+          lastUserAnchor = el;
+          break;
+        }
+      }
 
+      const resps = mainRoot.querySelectorAll('[data-testid="agent-response"]');
+      let latestResp = null;
+      for (let i = resps.length - 1; i >= 0; i--) {
+        const el = resps[i];
+        if (!el.closest('[data-agy-cp]') && !isAuxiliaryOrBranchNode(el) && isAfterAnchor(el, lastUserAnchor)) {
+          latestResp = el;
+          break;
+        }
+      }
+
+      const respHeading = String(latestResp?.querySelector('h6')?.textContent || '').trim();
+      const permBtn = composerCard?.querySelector?.('button[data-testid="permissions-selector-trigger"]') || null;
+      const permAria = String(permBtn?.getAttribute('aria-label') || '').trim();
+      const hasElapsedTimer = Boolean(latestResp?.querySelector('[data-testid="tool-group-elapsed"]'));
+      const agentWorkingDom =
+        /智能体正在工作|agent is working/i.test(respHeading) ||
+        /智能体正在运行|agent is running|while running/i.test(permAria) ||
+        hasElapsedTimer;
+
+      const isWorkingNow = stopButtonPresent || agentWorkingDom || latestState?.phase === 'running';
+      const activeCharCount = computeActiveTurnCharCount(latestResp);
+      if (!isWorkingNow) {
+        const idleSnap = {
+          ...emptyResult,
+          agentWorkingDom: false,
+          responseCharCount: extractResponseBodyLength(latestResp),
+          activeCharCount,
+        };
+        lastDomScanResult = idleSnap;
+        domDirty = false;
+        return idleSnap;
+      }
+
+      if (config?.features?.progressBar === false) {
+        const minimalSnap = {
+          ...emptyResult,
+          agentWorkingDom,
+          responseCharCount: extractResponseBodyLength(latestResp),
+          activeCharCount,
+        };
+        lastDomScanResult = minimalSnap;
+        domDirty = false;
+        return minimalSnap;
+      }
+
+      let stepsDone = 0;
+      let stepsTotal = 0;
+      let activeStepTitle = '';
       const planItemsAll = Array.from(mainRoot.querySelectorAll('li[data-testid="step-plan-item"]')).filter(
         (el) => !el.closest('[data-agy-cp]') && !isAuxiliaryOrBranchNode(el) && isAfterAnchor(el, lastUserAnchor)
       );
@@ -1072,19 +1131,6 @@ export function buildInjectionExpression({
         }
       }
 
-      const latestResp = Array.from(mainRoot.querySelectorAll('[data-testid="agent-response"]'))
-        .filter((el) => !el.closest('[data-agy-cp]') && !isAuxiliaryOrBranchNode(el) && isAfterAnchor(el, lastUserAnchor))
-        .pop() || null;
-
-      const respHeading = String(latestResp?.querySelector('h6')?.textContent || '').trim();
-      const permBtn = composerCard?.querySelector?.('button[data-testid="permissions-selector-trigger"]') || null;
-      const permAria = String(permBtn?.getAttribute('aria-label') || '').trim();
-      const hasElapsedTimer = Boolean(latestResp?.querySelector('[data-testid="tool-group-elapsed"]'));
-      const agentWorkingDom =
-        /智能体正在工作|agent is working/i.test(respHeading) ||
-        /智能体正在运行|agent is running|while running/i.test(permAria) ||
-        hasElapsedTimer;
-
       let domFocusLabel = '';
       if (latestResp) {
         const focusBtns = Array.from(latestResp.querySelectorAll('button[data-testid="tool-group-collapsible"]')).filter(
@@ -1098,7 +1144,7 @@ export function buildInjectionExpression({
           domFocusLabel = String(
             activeFocusBtn.getAttribute('aria-label') ||
               activeFocusBtn.querySelector('.shimmer-text-content')?.textContent ||
-              activeFocusBtn.innerText ||
+              activeFocusBtn.textContent ||
               ''
           )
             .split(/\\r?\\n/)[0]
@@ -1109,14 +1155,14 @@ export function buildInjectionExpression({
 
       const runningLabels = [];
       const runningRoot = latestResp || mainRoot;
-      const runningSpans = Array.from(runningRoot.querySelectorAll('span')).filter((s) => {
-        if (s.closest('[data-agy-cp]') || isAuxiliaryOrBranchNode(s)) return false;
-        if (!latestResp && !isAfterAnchor(s, lastUserAnchor)) return false;
-        return /^(?:Running|正在运行)$/i.test(String(s.textContent || '').trim());
-      });
+      const runningSpans = runningRoot.querySelectorAll('span');
       for (const sp of runningSpans) {
+        const txt = String(sp.textContent || '').trim();
+        if (!/^(?:Running|正在运行)$/i.test(txt)) continue;
+        if (sp.closest('[data-agy-cp]') || isAuxiliaryOrBranchNode(sp)) continue;
+        if (!latestResp && !isAfterAnchor(sp, lastUserAnchor)) continue;
         const siblingText = String(sp.nextElementSibling?.textContent || '').replace(/\\s+/g, ' ').trim();
-        const parentText = String(sp.parentElement?.innerText || '')
+        const parentText = String(sp.parentElement?.textContent || '')
           .replace(/\\s+/g, ' ')
           .replace(/^(?:Running|正在运行)\\s*/i, '')
           .trim();
@@ -1125,16 +1171,13 @@ export function buildInjectionExpression({
       }
 
       if (runningLabels.length === 0) {
-        const runningToolBtns = Array.from(
-          runningRoot.querySelectorAll('button[data-testid="tool-group-collapsible"], button')
-        ).filter((b) => {
-          if (b.closest('[data-agy-cp]') || isAuxiliaryOrBranchNode(b)) return false;
-          if (!latestResp && !isAfterAnchor(b, lastUserAnchor)) return false;
-          const label = String(b.getAttribute('aria-label') || b.innerText || '').trim();
-          return /^Running\\s+/i.test(label);
-        });
+        const runningToolBtns = runningRoot.querySelectorAll('button[data-testid="tool-group-collapsible"], button');
         for (const btn of runningToolBtns) {
-          const rawLabel = String(btn.getAttribute('aria-label') || btn.innerText || '').split(/\\r?\\n/)[0];
+          const label = String(btn.getAttribute('aria-label') || btn.textContent || '').trim();
+          if (!/^Running\\s+/i.test(label)) continue;
+          if (btn.closest('[data-agy-cp]') || isAuxiliaryOrBranchNode(btn)) continue;
+          if (!latestResp && !isAfterAnchor(btn, lastUserAnchor)) continue;
+          const rawLabel = label.split(/\\r?\\n/)[0];
           const clean = rawLabel.replace(/^Running\\s+/i, '').trim().slice(0, 60);
           if (clean) runningLabels.push(clean);
         }
@@ -1151,7 +1194,7 @@ export function buildInjectionExpression({
       let thinkingExpanded = false;
       let thinkingCharCount = 0;
       for (const trig of thinkTriggers) {
-        const label = String(trig.innerText || '').trim();
+        const label = String(trig.textContent || '').trim();
         const isFinished = /思考了|thought for/i.test(label);
         const isActive = !isFinished && /正在思考|思考中|thinking/i.test(label);
         if (isActive) {
@@ -1162,7 +1205,7 @@ export function buildInjectionExpression({
         }
         const container = trig.parentElement?.parentElement || trig.parentElement;
         if (container && trig.getAttribute('aria-expanded') === 'true') {
-          const fullLen = String(container.innerText || '').length;
+          const fullLen = String(container.textContent || '').length;
           thinkingCharCount += Math.max(0, fullLen - label.length);
         }
       }
@@ -1176,7 +1219,7 @@ export function buildInjectionExpression({
       );
       for (const tc of turnCards) {
         const approvalBtn = Array.from(tc.querySelectorAll('button')).find((b) =>
-          /^(?:允许|批准|继续|确认|allow|approve|proceed|accept|submit)$/i.test(String(b.innerText || '').trim())
+          /^(?:允许|批准|继续|确认|allow|approve|proceed|accept|submit)$/i.test(String(b.textContent || '').trim())
         );
         if (approvalBtn && approvalBtn.getBoundingClientRect().width > 0) {
           waitingForUser = true;
@@ -1185,7 +1228,7 @@ export function buildInjectionExpression({
         }
       }
 
-      return {
+      const result = {
         stepsDone,
         stepsTotal,
         activeStepTitle,
@@ -1199,7 +1242,11 @@ export function buildInjectionExpression({
         responseCharCount,
         waitingForUser,
         waitingLabel,
+        activeCharCount,
       };
+      lastDomScanResult = result;
+      domDirty = false;
+      return result;
     }
 
     function positionFloatingBars() {
@@ -1332,11 +1379,8 @@ export function buildInjectionExpression({
 
     function updateProgressBarDisplay() {
       if (!activeProgressBar) return;
-      const blockedByModal = isBlockingOverlayOpen();
-      const visible =
-        Boolean(config?.features?.progressBar) &&
-        latestState?.phase === 'running' &&
-        !blockedByModal;
+      const wantBar = Boolean(config?.features?.progressBar) && latestState?.phase === 'running';
+      const visible = wantBar && !isBlockingOverlayOpen();
 
       if (!visible) {
         if (lastProgressKey !== 'hidden') {
@@ -2026,7 +2070,28 @@ export function buildInjectionExpression({
       }
     }
 
-    function ensureMounted() {
+    function scheduleViewUpdate() {
+      if (disposed || viewUpdateRaf) return;
+      viewUpdateRaf = requestAnimationFrame(() => {
+        viewUpdateRaf = 0;
+        if (!disposed) updateAllViews();
+      });
+    }
+
+    function isMountedHealthy() {
+      return Boolean(
+        activeEditor?.isConnected &&
+          activeToolbar?.isConnected &&
+          activeSplit?.isConnected &&
+          activeProgressBar?.isConnected &&
+          activeActionBanner?.isConnected &&
+          activeGhostEl?.isConnected &&
+          activeMenu?.isConnected
+      );
+    }
+
+    function ensureMounted(forceCheck = false) {
+      if (!forceCheck && isMountedHealthy()) return;
       const editor = findEditor();
       if (!editor) return;
       const card = findComposerCard(editor);
@@ -2035,6 +2100,7 @@ export function buildInjectionExpression({
 
       if (activeEditor !== editor) {
         activeEditor = editor;
+        cachedMainViewport = null;
         lastGhostKey = '';
         const editorHost = editor.parentElement;
         if (editorHost && !editorHost.querySelector('.agy-cp-ghost')) {
@@ -2146,7 +2212,7 @@ export function buildInjectionExpression({
           activeMenu = document.body.querySelector('[data-agy-cp="menu"]') || activeMenu;
         }
       }
-      updateAllViews();
+      scheduleViewUpdate();
     }
 
     const onKeyDown = (ev) => {
@@ -2267,36 +2333,86 @@ export function buildInjectionExpression({
         mountTimer = null;
         mountScheduled = false;
         if (!disposed) ensureMounted();
-      }, 180);
+      }, 250);
     }
 
     const observer = new MutationObserver((mutations) => {
       if (disposed) return;
-      let relevant = false;
+      let externalChange = false;
       for (const m of mutations) {
         if (m.target && m.target.nodeType === 1 && m.target.closest && m.target.closest('[data-agy-cp]')) {
           continue;
         }
-        relevant = true;
+        externalChange = true;
         break;
       }
-      if (relevant) scheduleEnsureMounted();
+      if (!externalChange) return;
+      domDirty = true;
+      if (!isMountedHealthy()) {
+        scheduleEnsureMounted();
+      }
     });
     observer.observe(document.body, { childList: true, subtree: true });
 
     let heartbeatTimer = null;
+    const onVisibilityChange = () => {
+      if (disposed) return;
+      if (!document.hidden) {
+        domDirty = true;
+        if (heartbeatTimer) {
+          clearTimeout(heartbeatTimer);
+          heartbeatTimer = null;
+        }
+        void sendHeartbeat();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
     async function sendHeartbeat() {
       if (disposed) return;
+      if (document.hidden) {
+        try {
+          const route = parseRoute();
+          const res = await apiFetch('/api/heartbeat', {
+            method: 'POST',
+            body: {
+              targetId: BOOT.targetId,
+              conversationId: route.conversationId,
+              project: route.project,
+              hidden: true,
+            },
+            timeoutMs: 2500,
+          });
+          consecutiveFailures = 0;
+          const curRoute = parseRoute();
+          if (res.config) config = res.config;
+          hasLastHandoff = Boolean(res.hasLastHandoff);
+          if (res.state && curRoute.conversationId === route.conversationId && res.state.conversationId === curRoute.conversationId) {
+            latestState = res.state;
+          }
+        } catch {
+          consecutiveFailures += 1;
+        } finally {
+          if (!disposed) {
+            heartbeatTimer = setTimeout(() => void sendHeartbeat(), 5000);
+          }
+        }
+        return;
+      }
+
       ensureMounted();
       const route = parseRoute();
       if (route.conversationId !== lastObservedConversationId) {
         lastObservedConversationId = route.conversationId;
         lastContentCharCount = -1;
+        cachedMainViewport = null;
+        lastDomScanResult = null;
+        domDirty = true;
         latestState = null;
         dismissedPredictionKey = '';
         undoSnapshot = null;
         hideBanner();
-        updateAllViews();
+        scheduleViewUpdate();
       }
       const composerCard = findComposerCard(activeEditor);
       const stopBtns = composerCard
@@ -2320,8 +2436,9 @@ export function buildInjectionExpression({
         responseCharCount,
         waitingForUser,
         waitingLabel,
-      } = readDomStepsAndStage(composerCard);
-      const charCount = computeFilteredConversationCharCount();
+        activeCharCount,
+      } = readDomStepsAndStage(composerCard, { stopButtonPresent });
+      const charCount = activeCharCount;
       const contentGrew = lastContentCharCount >= 0 && charCount > lastContentCharCount;
       lastContentCharCount = charCount;
 
@@ -2358,14 +2475,14 @@ export function buildInjectionExpression({
         if (res.state && curRoute.conversationId === route.conversationId && res.state.conversationId === curRoute.conversationId) {
           latestState = res.state;
         }
-        updateAllViews();
+        scheduleViewUpdate();
         if (res.pendingHandoff && curRoute.conversationId === route.conversationId) {
           void tryAutoClaimPendingHandoff(res.pendingHandoff);
         }
       } catch {
         consecutiveFailures += 1;
         if (consecutiveFailures >= 3) {
-          updateAllViews();
+          scheduleViewUpdate();
         }
       } finally {
         if (!disposed) {
@@ -2375,7 +2492,9 @@ export function buildInjectionExpression({
             Boolean(config?.features?.ghostPredict) &&
             latestState?.lastFinishedAtMs > 0 &&
             Date.now() - latestState.lastFinishedAtMs < 6000;
-          const nextMs = consecutiveFailures >= 3 ? 5000 : (waitingPrediction ? 350 : (latestState?.phase === 'running' ? 600 : 1200));
+          const nextMs = consecutiveFailures >= 3
+            ? 5000
+            : (waitingPrediction ? 450 : (latestState?.phase === 'running' ? 700 : 2200));
           heartbeatTimer = setTimeout(() => void sendHeartbeat(), nextMs);
         }
       }
@@ -2387,9 +2506,11 @@ export function buildInjectionExpression({
       if (heartbeatTimer) clearTimeout(heartbeatTimer);
       if (pendingBannerTimer) clearTimeout(pendingBannerTimer);
       if (mountTimer) clearTimeout(mountTimer);
+      if (viewUpdateRaf) cancelAnimationFrame(viewUpdateRaf);
       observer.disconnect();
       themeObserver.disconnect();
       colorSchemeMedia?.removeEventListener?.('change', onColorSchemeChange);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       document.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('input', onInputOrSelection, true);
       document.removeEventListener('compositionstart', onCompositionStart, true);

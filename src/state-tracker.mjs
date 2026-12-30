@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
+import { readdir as fsReaddir, stat as fsStat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { findTranscriptPath } from './transcript-parser.mjs';
 
@@ -7,6 +8,8 @@ const NO_HOOK_IDLE_RECOVERY_MS = 4000;
 const POST_STOP_COOLDOWN_MS = 2500;
 const THINKING_STALL_TO_ARGS_MS = 4000;
 const RATE_WINDOW_MS = 4000;
+const POLL_MTIME_THROTTLE_MS = 2000;
+const ORPHAN_RUNNING_EXPIRE_MS = 10 * 60 * 1000;
 const MAX_TRACKED_CONVERSATIONS = 48;
 
 const TOOL_LABEL_MAP = new Map([
@@ -59,19 +62,49 @@ export class StateTracker {
     this.activeTargetBindings = new Map();
   }
 
-  _evictIfNeeded() {
-    if (this.sessions.size <= MAX_TRACKED_CONVERSATIONS) return;
-    let oldestKey = '';
-    let oldestTs = Infinity;
-    for (const [k, s] of this.sessions.entries()) {
-      if (s.phase === 'running') continue;
-      if (s.updatedAtMs < oldestTs) {
-        oldestTs = s.updatedAtMs;
-        oldestKey = k;
+  sweepStaleSessions() {
+    const now = this.nowFn();
+    const boundIds = new Set(this.activeTargetBindings.values());
+    for (const [cid, s] of this.sessions.entries()) {
+      if (s.phase !== 'running') continue;
+      if (boundIds.has(cid)) continue;
+      if (s.pendingStop && now >= s.pendingStop.confirmAfterMs) {
+        this._finishTurn(s, now);
+        continue;
+      }
+      if (now - s.updatedAtMs >= ORPHAN_RUNNING_EXPIRE_MS) {
+        this._finishTurn(s, now);
       }
     }
-    if (oldestKey) {
-      this.sessions.delete(oldestKey);
+  }
+
+  _evictIfNeeded(protectConversationId = '') {
+    if (this.sessions.size <= MAX_TRACKED_CONVERSATIONS) return;
+    this.sweepStaleSessions();
+    if (this.sessions.size <= MAX_TRACKED_CONVERSATIONS) return;
+
+    const boundIds = new Set(this.activeTargetBindings.values());
+    if (protectConversationId) boundIds.add(protectConversationId);
+
+    const pickOldest = (skipRunning) => {
+      let oldestKey = '';
+      let oldestTs = Infinity;
+      for (const [k, s] of this.sessions.entries()) {
+        if (boundIds.has(k)) continue;
+        if (skipRunning && s.phase === 'running') continue;
+        if (s.updatedAtMs < oldestTs) {
+          oldestTs = s.updatedAtMs;
+          oldestKey = k;
+        }
+      }
+      return oldestKey;
+    };
+
+    while (this.sessions.size > MAX_TRACKED_CONVERSATIONS) {
+      const victim = pickOldest(true) || pickOldest(false);
+      if (!victim) break;
+      this.sessions.delete(victim);
+      this.knownFrontendSessions.delete(victim);
     }
   }
 
@@ -107,6 +140,10 @@ export class StateTracker {
         lastTranscriptMtimeMs: 0,
         lastTranscriptSize: 0,
         lastChunksBytes: 0,
+        lastPollMtimeAtMs: 0,
+        pollingTranscript: false,
+        chunkDirMtimes: { transcript: 0, transcript_full: 0 },
+        chunkDirBytes: { transcript: 0, transcript_full: 0 },
         lastContentCharCount: -1,
         generatedCharsThisTurn: 0,
         streamBytesThisTurn: 0,
@@ -130,7 +167,7 @@ export class StateTracker {
         updatedAtMs: now,
       };
       this.sessions.set(cid, s);
-      this._evictIfNeeded();
+      this._evictIfNeeded(cid);
     }
     return s;
   }
@@ -366,7 +403,7 @@ export class StateTracker {
     return true;
   }
 
-  recordFrontendHeartbeat(payload = {}) {
+  recordFrontendHeartbeat(payload = {}, { staleWarnSec = 15 } = {}) {
     const targetId = String(payload.targetId || '').trim();
     const cid = String(payload.conversationId || '').trim();
     if (targetId) {
@@ -376,6 +413,19 @@ export class StateTracker {
 
     const now = this.nowFn();
     const s = this.getOrCreate(cid);
+    if (payload.hidden === true) {
+      let shouldPredict = false;
+      let finishedTurnEpoch = s.turnEpoch;
+      if (s.phase === 'running' && s.pendingStop && now >= s.pendingStop.confirmAfterMs) {
+        const ps = s.pendingStop;
+        finishedTurnEpoch = ps.turnEpoch || s.turnEpoch;
+        shouldPredict = Boolean(ps.isNormal && this.isKnownFrontendSession(cid));
+        this._finishTurn(s, now);
+      }
+      s.updatedAtMs = now;
+      return { snapshot: this.getSnapshot(cid, { staleWarnSec }), shouldPredict, turnEpoch: finishedTurnEpoch };
+    }
+
     const stopPresent = Boolean(payload.stopButtonPresent);
     const agentWorkingDom = Boolean(payload.agentWorkingDom);
     s.stopButtonPresent = stopPresent;
@@ -490,6 +540,18 @@ export class StateTracker {
     const domHint = typeof payload.domStageHint === 'string' ? payload.domStageHint.trim().slice(0, 60) : '';
     const prevDomHint = s.domStageHint;
     s.domStageHint = domHint;
+    if (!domHint && s.runningToolCount === 0 && s.activeToolName && s.phase === 'running' && (thinkActive || respDelta > 0)) {
+      s.activeToolName = '';
+      s.activeToolSummary = '';
+      s.activeToolTarget = '';
+      if (respDelta > 0) {
+        s.subStage = 'responding';
+        s.stageLabel = '正在输出回复';
+      } else {
+        s.subStage = 'thinking';
+        s.stageLabel = '思考中';
+      }
+    }
     if (domHint && s.phase === 'running' && !s.activeToolName) {
       s.stopButtonMissingSinceMs = 0;
       s.subStage = 'tool_running';
@@ -567,62 +629,97 @@ export class StateTracker {
     }
 
     s.updatedAtMs = now;
-    return { snapshot: this.getSnapshot(cid), shouldPredict, turnEpoch: finishedTurnEpoch };
+    return { snapshot: this.getSnapshot(cid, { staleWarnSec }), shouldPredict, turnEpoch: finishedTurnEpoch };
   }
 
   pollTranscriptMtime(conversationId) {
     const s = this.sessions.get(String(conversationId || '').trim());
     if (!s || s.phase !== 'running') return;
+    const now = this.nowFn();
+    if (s.pollingTranscript || (s.lastPollMtimeAtMs > 0 && now - s.lastPollMtimeAtMs < POLL_MTIME_THROTTLE_MS)) {
+      return;
+    }
     if (!s.transcriptPath) {
       const found = this.findTranscriptFn(s.conversationId);
       if (found) s.transcriptPath = found;
     }
-    if (!s.transcriptPath || !existsSync(s.transcriptPath)) return;
-    const now = this.nowFn();
-    try {
-      const st = this.statFn(s.transcriptPath);
-      if (s.lastTranscriptSize > 0 && st.size > s.lastTranscriptSize) {
-        const delta = st.size - s.lastTranscriptSize;
-        s.streamBytesThisTurn += delta;
-        this._pushRateSample(s.byteSamples, now, delta);
-        s.lastStreamAtMs = now;
-      }
-      if (st.size !== s.lastTranscriptSize || st.mtimeMs > s.lastTranscriptMtimeMs) {
-        s.lastTranscriptSize = st.size;
-        s.lastTranscriptMtimeMs = Math.max(s.lastTranscriptMtimeMs, st.mtimeMs);
-      }
-      let chunksTotalBytes = 0;
-      let chunksMaxMtime = 0;
-      for (const sub of ['transcript', 'transcript_full']) {
-        const dirPath = join(dirname(s.transcriptPath), 'chunks', sub);
-        if (!existsSync(dirPath)) continue;
-        const dst = this.statFn(dirPath);
-        if (dst.mtimeMs > chunksMaxMtime) chunksMaxMtime = dst.mtimeMs;
-        try {
-          for (const entry of readdirSync(dirPath)) {
-            const fst = this.statFn(join(dirPath, entry));
-            chunksTotalBytes += Number(fst.size || 0);
-            if (fst.mtimeMs > chunksMaxMtime) chunksMaxMtime = fst.mtimeMs;
-          }
-        } catch {
-          // 忽略并发写中目录枚举误差
+    if (!s.transcriptPath) return;
+
+    s.lastPollMtimeAtMs = now;
+    s.pollingTranscript = true;
+    const tp = s.transcriptPath;
+    const useCustomStat = this.statFn !== statSync;
+
+    const runPoll = async () => {
+      try {
+        const st = useCustomStat ? this.statFn(tp) : await fsStat(tp);
+        const pollNow = this.nowFn();
+        if (s.phase !== 'running') return;
+        if (s.lastTranscriptSize > 0 && st.size > s.lastTranscriptSize) {
+          const delta = st.size - s.lastTranscriptSize;
+          s.streamBytesThisTurn += delta;
+          this._pushRateSample(s.byteSamples, pollNow, delta);
+          s.lastStreamAtMs = pollNow;
         }
+        if (st.size !== s.lastTranscriptSize || st.mtimeMs > s.lastTranscriptMtimeMs) {
+          s.lastTranscriptSize = st.size;
+          s.lastTranscriptMtimeMs = Math.max(s.lastTranscriptMtimeMs, st.mtimeMs);
+        }
+
+        let chunksTotalBytes = 0;
+        let chunksMaxMtime = 0;
+        const baseDir = dirname(tp);
+        for (const sub of ['transcript', 'transcript_full']) {
+          const dirPath = join(baseDir, 'chunks', sub);
+          let dst;
+          try {
+            dst = useCustomStat ? this.statFn(dirPath) : await fsStat(dirPath);
+          } catch {
+            continue;
+          }
+          if (dst.mtimeMs > chunksMaxMtime) chunksMaxMtime = dst.mtimeMs;
+          if (dst.mtimeMs !== s.chunkDirMtimes[sub]) {
+            let subBytes = 0;
+            try {
+              const entries = await fsReaddir(dirPath);
+              for (const entry of entries) {
+                try {
+                  const fst = useCustomStat ? this.statFn(join(dirPath, entry)) : await fsStat(join(dirPath, entry));
+                  subBytes += Number(fst.size || 0);
+                  if (fst.mtimeMs > chunksMaxMtime) chunksMaxMtime = fst.mtimeMs;
+                } catch {
+                  // 忽略并发写中单文件读取误差
+                }
+              }
+            } catch {
+              // 忽略并发写中目录枚举误差
+            }
+            s.chunkDirMtimes[sub] = dst.mtimeMs;
+            s.chunkDirBytes[sub] = subBytes;
+          }
+          chunksTotalBytes += s.chunkDirBytes[sub] || 0;
+        }
+
+        if (s.lastChunksBytes > 0 && chunksTotalBytes > s.lastChunksBytes) {
+          const cDelta = chunksTotalBytes - s.lastChunksBytes;
+          s.streamBytesThisTurn += cDelta;
+          this._pushRateSample(s.byteSamples, pollNow, cDelta);
+          s.lastStreamAtMs = pollNow;
+        }
+        if (chunksTotalBytes > 0) {
+          s.lastChunksBytes = chunksTotalBytes;
+        }
+        if (chunksMaxMtime > s.lastTranscriptMtimeMs) {
+          s.lastTranscriptMtimeMs = chunksMaxMtime;
+        }
+      } catch {
+        // 忽略瞬时读取异常
+      } finally {
+        s.pollingTranscript = false;
       }
-      if (s.lastChunksBytes > 0 && chunksTotalBytes > s.lastChunksBytes) {
-        const cDelta = chunksTotalBytes - s.lastChunksBytes;
-        s.streamBytesThisTurn += cDelta;
-        this._pushRateSample(s.byteSamples, now, cDelta);
-        s.lastStreamAtMs = now;
-      }
-      if (chunksTotalBytes > 0) {
-        s.lastChunksBytes = chunksTotalBytes;
-      }
-      if (chunksMaxMtime > s.lastTranscriptMtimeMs) {
-        s.lastTranscriptMtimeMs = chunksMaxMtime;
-      }
-    } catch {
-      // 忽略瞬时读取异常
-    }
+    };
+
+    void runPoll();
   }
 
   setPrediction(conversationId, { turnEpoch, text, generatedAtMs = this.nowFn() }) {
