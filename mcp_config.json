@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "agy-composer-plus-host": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/src/mcp-entry.mjs"
+      ],
+      "env": {
+        "AGY_CP_PLUGIN_DATA": "${PLUGIN_DATA}"
+      }
+    }
+  }
+}

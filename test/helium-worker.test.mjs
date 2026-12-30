@@ -1,0 +1,213 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import test from 'node:test';
+import { HeliumInferenceManager, SessionLedger } from '../src/helium-worker.mjs';
+
+function createMockChild(cliCid, replyMap, { splitUtf8 = false } = {}) {
+  const child = new EventEmitter();
+  child.pid = Math.floor(Math.random() * 10000) + 20000;
+  child.exitCode = null;
+  child.signalCode = null;
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  let turn = 0;
+
+  let initSent = false;
+  const sendInitOnce = () => {
+    if (initSent) return;
+    initSent = true;
+    child.stdout.write(`${JSON.stringify({ event: 'init', conversation_id: cliCid })}\n`);
+  };
+
+  let inBuf = '';
+  child.stdin.on('data', (chunk) => {
+    inBuf += chunk.toString('utf8');
+    const lines = inBuf.split('\n');
+    inBuf = lines.pop() || '';
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      turn += 1;
+      const parsed = JSON.parse(line);
+      const replyText = replyMap(parsed.message.content, turn);
+      const payload = `${JSON.stringify({
+        event: 'result',
+        result: { conversation_id: cliCid, status: 'SUCCESS', response: replyText, num_turns: turn },
+      })}\n`;
+      setTimeout(() => {
+        sendInitOnce();
+        if (splitUtf8) {
+          const raw = Buffer.from(payload, 'utf8');
+          const mid = Math.floor(raw.length / 2);
+          child.stdout.write(raw.subarray(0, mid));
+          setTimeout(() => child.stdout.write(raw.subarray(mid)), 10);
+        } else {
+          child.stdout.write(payload);
+        }
+      }, 5);
+    }
+  });
+
+  child.stdin.on('end', () => {
+    setTimeout(() => {
+      if (child.exitCode === null) {
+        child.exitCode = 0;
+        child.emit('exit', 0);
+      }
+    }, 10);
+  });
+
+  child.kill = () => {
+    if (child.exitCode === null) {
+      child.exitCode = 0;
+      child.emit('exit', 0);
+    }
+  };
+
+  return child;
+}
+
+test('同会话复用预测热进程、跨会话强制切换隔离，且 UTF-8 半行分帧不乱码', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cp-hw-'));
+  try {
+    const ledger = new SessionLedger({
+      ledgerFile: join(dir, 'ledger.json'),
+      lockFile: join(dir, 'ledger.lock'),
+    });
+    const spawned = [];
+    const cleaned = [];
+
+    const manager = new HeliumInferenceManager({
+      workerCwd: join(dir, 'cwd'),
+      ledger,
+      spawnAgyFn: (args, opts) => {
+        spawned.push({ args, task: opts.task });
+        if (opts.task === 'clean') {
+          cleaned.push(args[args.length - 1]);
+          const cleanChild = new EventEmitter();
+          cleanChild.stdout = new PassThrough();
+          cleanChild.stderr = new PassThrough();
+          cleanChild.stdin = new PassThrough();
+          setImmediate(() => {
+            cleanChild.exitCode = 0;
+            cleanChild.emit('exit', 0);
+          });
+          return cleanChild;
+        }
+        const idx = spawned.filter((s) => s.task === 'predict').length;
+        return createMockChild(`cli-cid-${idx}`, (_prompt, t) => `下一步建议中文测试-${idx}-${t}`, { splitUtf8: true });
+      },
+      terminateFn: async (child) => {
+        child.kill();
+      },
+    });
+
+    await manager.drainCleanQueue();
+    const r1 = await manager.predictForConversation('conv-A', 'prompt 1');
+    const r2 = await manager.predictForConversation('conv-A', 'prompt 2');
+    assert.equal(r1.text, '下一步建议中文测试-1-1');
+    assert.equal(r2.text, '下一步建议中文测试-1-2');
+    assert.equal(spawned.filter((s) => s.task === 'predict').length, 1);
+
+    const r3 = await manager.predictForConversation('conv-B', 'prompt 3');
+    assert.equal(r3.text, '下一步建议中文测试-2-1');
+    assert.equal(spawned.filter((s) => s.task === 'predict').length, 2);
+
+    await manager.dispose();
+    assert.ok(cleaned.includes('cli-cid-1'));
+    assert.ok(cleaned.includes('cli-cid-2'));
+    assert.equal(ledger.listAll().length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('stdin 异步 EPIPE 错误收敛为请求失败且不崩溃，dispose 等待全部清理完成后清空账本', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cp-epipe-'));
+  try {
+    const ledger = new SessionLedger({
+      ledgerFile: join(dir, 'ledger.json'),
+      lockFile: join(dir, 'ledger.lock'),
+    });
+    const manager = new HeliumInferenceManager({
+      workerCwd: join(dir, 'cwd'),
+      ledger,
+      spawnAgyFn: (args, opts) => {
+        const c = new EventEmitter();
+        c.pid = 22222;
+        c.exitCode = null;
+        c.signalCode = null;
+        c.stdin = new PassThrough();
+        c.stdout = new PassThrough();
+        c.stderr = new PassThrough();
+        c.kill = () => {
+          if (c.exitCode === null) {
+            c.exitCode = 1;
+            c.emit('exit', 1);
+          }
+        };
+        if (opts.task === 'clean') {
+          setTimeout(() => {
+            c.exitCode = 0;
+            c.emit('exit', 0);
+          }, 30);
+          return c;
+        }
+        setTimeout(() => {
+          c.stdout.write(`${JSON.stringify({ event: 'init', conversation_id: 'cli-epipe-1' })}\n`);
+          c.stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+        }, 10);
+        return c;
+      },
+      terminateFn: async (child) => child.kill(),
+    });
+
+    await assert.rejects(() => manager.predictForConversation('conv-epipe', 'hello'), /EPIPE/);
+    await manager.dispose();
+    assert.equal(ledger.listAll().length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('润色走独立一次性进程，不与预测共享会话', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cp-polish-'));
+  try {
+    const ledger = new SessionLedger({
+      ledgerFile: join(dir, 'ledger.json'),
+      lockFile: join(dir, 'ledger.lock'),
+    });
+    const tasks = [];
+    const manager = new HeliumInferenceManager({
+      workerCwd: join(dir, 'cwd'),
+      ledger,
+      spawnAgyFn: (args, opts) => {
+        tasks.push(opts.task);
+        if (opts.task === 'clean') {
+          const c = new EventEmitter();
+          c.stdout = new PassThrough();
+          c.stderr = new PassThrough();
+          c.stdin = new PassThrough();
+          setImmediate(() => {
+            c.exitCode = 0;
+            c.emit('exit', 0);
+          });
+          return c;
+        }
+        return createMockChild(`polish-cid-${tasks.length}`, () => '润色后的清晰指令');
+      },
+      terminateFn: async (child) => child.kill(),
+    });
+
+    const out = await manager.polishDraft('帮我改一下这个');
+    assert.equal(out.text, '润色后的清晰指令');
+    assert.equal(manager.getStatus().predictWorkerActive, false);
+    await manager.dispose();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

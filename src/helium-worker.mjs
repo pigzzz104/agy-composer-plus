@@ -1,0 +1,601 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
+import { FIXED_PREDICT_MODEL } from './config-store.mjs';
+import { LEDGER_FILE, LEDGER_LOCK_FILE, WORKER_CWD_DIR } from './paths.mjs';
+import {
+  atomicWriteFileSync,
+  buildAgySpawnSpec,
+  ensureDirSync,
+  isPidAlive,
+  spawnChecked,
+  terminateProcessTree,
+  withFileLockSync,
+} from './platform-helpers.mjs';
+
+const MAX_STDERR_BYTES = 8 * 1024;
+const PREDICT_TIMEOUT_MS = 18_000;
+const POLISH_TIMEOUT_MS = 28_000;
+const HANDOFF_TIMEOUT_MS = 45_000;
+
+function readLedgerRaw(ledgerFile) {
+  try {
+    if (!existsSync(ledgerFile)) return [];
+    const parsed = JSON.parse(readFileSync(ledgerFile, 'utf8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export class SessionLedger {
+  constructor({ ledgerFile = LEDGER_FILE, lockFile = LEDGER_LOCK_FILE, platform = process.platform } = {}) {
+    this.ledgerFile = ledgerFile;
+    this.lockFile = lockFile;
+    this.platform = platform;
+  }
+
+  _mutate(fn) {
+    return withFileLockSync(this.lockFile, () => {
+      const items = readLedgerRaw(this.ledgerFile);
+      const next = fn(items);
+      atomicWriteFileSync(this.ledgerFile, `${JSON.stringify(next, null, 2)}\n`, 'utf8', {
+        platform: this.platform,
+      });
+      return next;
+    });
+  }
+
+  markActive(conversationId, pid, task) {
+    const cid = String(conversationId || '').trim();
+    if (!cid) return;
+    this._mutate((items) => {
+      const filtered = items.filter((item) => item.conversationId !== cid);
+      filtered.push({
+        conversationId: cid,
+        pid: Number(pid) || 0,
+        task: String(task || 'unknown'),
+        status: 'active',
+        createdAtMs: Date.now(),
+        updatedAtMs: Date.now(),
+      });
+      return filtered;
+    });
+  }
+
+  markPendingClean(conversationId) {
+    const cid = String(conversationId || '').trim();
+    if (!cid) return;
+    this._mutate((items) =>
+      items.map((item) =>
+        item.conversationId === cid
+          ? { ...item, status: 'pending_clean', updatedAtMs: Date.now() }
+          : item
+      )
+    );
+  }
+
+  remove(conversationId) {
+    const cid = String(conversationId || '').trim();
+    if (!cid) return;
+    this._mutate((items) => items.filter((item) => item.conversationId !== cid));
+  }
+
+  listCleanable(isAliveFn = isPidAlive) {
+    const items = readLedgerRaw(this.ledgerFile);
+    return items.filter((item) => {
+      if (!item?.conversationId) return false;
+      const alive = item.pid > 0 ? isAliveFn(item.pid) : false;
+      if (alive) return false;
+      return item.status === 'pending_clean' || item.status === 'active';
+    });
+  }
+
+  listAll() {
+    return readLedgerRaw(this.ledgerFile);
+  }
+}
+
+export function spawnAgyProcess(
+  args,
+  {
+    task = 'internal',
+    cwd = WORKER_CWD_DIR,
+    env = process.env,
+    platform = process.platform,
+    binary = null,
+    spawnFn = spawnChecked,
+  } = {}
+) {
+  ensureDirSync(cwd);
+  const spec = buildAgySpawnSpec(args, { env, platform, binary });
+  const childEnv = {
+    ...env,
+    AGY_COMPOSER_PLUS_INTERNAL: '1',
+    AGY_COMPOSER_PLUS_TASK: String(task),
+  };
+  return spawnFn(spec.command, spec.args, {
+    cwd,
+    env: childEnv,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    detached: platform !== 'win32',
+    ...spec.options,
+  });
+}
+
+function attachNdjsonReader(stream, onMessage) {
+  const decoder = new StringDecoder('utf8');
+  let buffer = '';
+
+  const flushLines = (final = false) => {
+    const lines = buffer.split(/\r?\n/);
+    buffer = final ? '' : lines.pop() || '';
+    for (const raw of lines) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = JSON.parse(trimmed);
+        onMessage(parsed);
+      } catch {
+        // 忽略非 JSON 提示行
+      }
+    }
+    if (final && buffer.trim()) {
+      try {
+        onMessage(JSON.parse(buffer.trim()));
+      } catch {
+        // 忽略末尾非 JSON 残片
+      }
+      buffer = '';
+    }
+  };
+
+  stream.on('data', (chunk) => {
+    buffer += decoder.write(chunk);
+    flushLines(false);
+  });
+  stream.on('end', () => {
+    buffer += decoder.end();
+    flushLines(true);
+  });
+}
+
+function attachBoundedStderr(stream) {
+  let buf = '';
+  stream.on('data', (chunk) => {
+    buf += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '');
+    if (buf.length > MAX_STDERR_BYTES) {
+      buf = buf.slice(-MAX_STDERR_BYTES);
+    }
+  });
+  return () => buf.trim();
+}
+
+export class HeliumInferenceManager {
+  constructor({
+    model = FIXED_PREDICT_MODEL,
+    maxTurnsPerWorker = 20,
+    idleTimeoutMs = 15 * 60 * 1000,
+    workerCwd = WORKER_CWD_DIR,
+    platform = process.platform,
+    ledger = new SessionLedger(),
+    spawnAgyFn = spawnAgyProcess,
+    terminateFn = terminateProcessTree,
+  } = {}) {
+    if (model && model !== FIXED_PREDICT_MODEL) {
+      throw new Error(`Unsupported inference model: ${model}`);
+    }
+    this.model = FIXED_PREDICT_MODEL;
+    this.maxTurnsPerWorker = maxTurnsPerWorker;
+    this.idleTimeoutMs = idleTimeoutMs;
+    this.workerCwd = workerCwd;
+    this.platform = platform;
+    this.ledger = ledger;
+    this.spawnAgyFn = spawnAgyFn;
+    this.terminateFn = terminateFn;
+
+    this.predictWorker = null;
+    this.predictWorkerEpoch = 0;
+    this.predictTail = Promise.resolve();
+    this.cleanPromise = null;
+    this.cleanRequestedAgain = false;
+    this.disposed = false;
+  }
+
+  updateOptions({ maxTurnsPerWorker, idleTimeoutMs } = {}) {
+    if (Number.isFinite(maxTurnsPerWorker)) this.maxTurnsPerWorker = Math.max(1, maxTurnsPerWorker);
+    if (Number.isFinite(idleTimeoutMs)) this.idleTimeoutMs = Math.max(60_000, idleTimeoutMs);
+  }
+
+  getStatus() {
+    const w = this.predictWorker;
+    return {
+      model: this.model,
+      predictWorkerActive: Boolean(w && !w.closed),
+      predictBoundConversationId: w?.boundConversationId || '',
+      predictWorkerCliConversationId: w?.cliConversationId || '',
+      predictTurnsUsed: w?.turnsUsed || 0,
+      maxTurnsPerWorker: this.maxTurnsPerWorker,
+      pendingCleanCount: this.ledger.listAll().length,
+    };
+  }
+
+  async _destroyPredictWorker(worker, reason = 'reset') {
+    if (!worker || worker.destroying) return;
+    worker.destroying = true;
+    worker.closed = true;
+    if (worker.idleTimer) {
+      clearTimeout(worker.idleTimer);
+      worker.idleTimer = null;
+    }
+    if (this.predictWorker === worker) {
+      this.predictWorker = null;
+    }
+    if (worker.pending) {
+      const p = worker.pending;
+      worker.pending = null;
+      clearTimeout(p.timer);
+      p.reject(new Error(`Predict worker closed: ${reason}`));
+    }
+    await this.terminateFn(worker.child, { platform: this.platform });
+    if (worker.cliConversationId) {
+      this.ledger.markPendingClean(worker.cliConversationId);
+    }
+    void this.drainCleanQueue();
+  }
+
+  async resetPredictWorker(reason = 'manual') {
+    const cur = this.predictWorker;
+    if (cur) {
+      await this._destroyPredictWorker(cur, reason);
+    }
+  }
+
+  _startPredictWorkerFor(boundConversationId) {
+    this.predictWorkerEpoch += 1;
+    const epoch = this.predictWorkerEpoch;
+    const args = [
+      '--model',
+      this.model,
+      '--disable-slash-commands',
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+      '--mode',
+      'plan',
+    ];
+    const child = this.spawnAgyFn(args, {
+      task: 'predict',
+      cwd: this.workerCwd,
+      platform: this.platform,
+    });
+
+    const getStderr = attachBoundedStderr(child.stderr);
+    const worker = {
+      epoch,
+      boundConversationId,
+      child,
+      pid: child.pid || 0,
+      cliConversationId: '',
+      turnsUsed: 0,
+      closed: false,
+      destroying: false,
+      pending: null,
+      idleTimer: null,
+      getStderr,
+    };
+
+    const bumpIdleTimer = () => {
+      if (worker.idleTimer) clearTimeout(worker.idleTimer);
+      worker.idleTimer = setTimeout(() => {
+        void this._destroyPredictWorker(worker, 'idle_timeout');
+      }, this.idleTimeoutMs);
+      worker.idleTimer.unref?.();
+    };
+    worker.bumpIdleTimer = bumpIdleTimer;
+    bumpIdleTimer();
+
+    attachNdjsonReader(child.stdout, (msg) => {
+      if (worker.epoch !== this.predictWorkerEpoch || worker.closed) return;
+      if (msg?.event === 'init' && msg?.conversation_id) {
+        worker.cliConversationId = String(msg.conversation_id).trim();
+        this.ledger.markActive(worker.cliConversationId, worker.pid, 'predict');
+        return;
+      }
+      if (msg?.event === 'result') {
+        const res = msg.result || {};
+        if (!worker.cliConversationId && res.conversation_id) {
+          worker.cliConversationId = String(res.conversation_id).trim();
+          this.ledger.markActive(worker.cliConversationId, worker.pid, 'predict');
+        }
+        const pending = worker.pending;
+        if (!pending) return;
+        worker.pending = null;
+        clearTimeout(pending.timer);
+        worker.turnsUsed += 1;
+        worker.bumpIdleTimer();
+
+        if (res.status !== 'SUCCESS') {
+          pending.reject(new Error(res.error || `Helium predict failed: ${res.status || 'UNKNOWN'}`));
+          void this._destroyPredictWorker(worker, 'result_error');
+          return;
+        }
+        pending.resolve({
+          text: String(res.response || ''),
+          cliConversationId: worker.cliConversationId,
+          turnsUsed: worker.turnsUsed,
+        });
+        if (worker.turnsUsed >= this.maxTurnsPerWorker) {
+          void this._destroyPredictWorker(worker, 'max_turns');
+        }
+      }
+    });
+
+    child.stdin?.on('error', (err) => {
+      if (worker.pending) {
+        const p = worker.pending;
+        worker.pending = null;
+        clearTimeout(p.timer);
+        p.reject(err);
+      }
+      void this._destroyPredictWorker(worker, 'stdin_error');
+    });
+
+    child.on('error', (err) => {
+      if (worker.pending) {
+        const p = worker.pending;
+        worker.pending = null;
+        clearTimeout(p.timer);
+        p.reject(err);
+      }
+      void this._destroyPredictWorker(worker, 'spawn_error');
+    });
+
+    child.on('exit', (code) => {
+      worker.closed = true;
+      if (worker.idleTimer) {
+        clearTimeout(worker.idleTimer);
+        worker.idleTimer = null;
+      }
+      if (this.predictWorker === worker) {
+        this.predictWorker = null;
+      }
+      if (worker.pending) {
+        const p = worker.pending;
+        worker.pending = null;
+        clearTimeout(p.timer);
+        p.reject(new Error(`Predict worker exited (${code}): ${worker.getStderr()}`));
+      }
+      if (worker.cliConversationId) {
+        this.ledger.markPendingClean(worker.cliConversationId);
+        void this.drainCleanQueue();
+      }
+    });
+
+    this.predictWorker = worker;
+    return worker;
+  }
+
+  predictForConversation(boundConversationId, promptText, { timeoutMs = PREDICT_TIMEOUT_MS } = {}) {
+    const cid = String(boundConversationId || '').trim();
+    const requestId = randomUUID();
+    const run = async () => {
+      if (this.disposed) throw new Error('HeliumInferenceManager disposed');
+      if (this.predictWorker && (this.predictWorker.closed || this.predictWorker.boundConversationId !== cid)) {
+        await this._destroyPredictWorker(this.predictWorker, 'conversation_switch');
+      }
+      const worker = this.predictWorker || this._startPredictWorkerFor(cid);
+      const expectedEpoch = worker.epoch;
+
+      return await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          if (worker.pending?.requestId === requestId) {
+            worker.pending = null;
+            reject(new Error('Predict request timeout'));
+            void this._destroyPredictWorker(worker, 'timeout');
+          }
+        }, timeoutMs);
+        timer.unref?.();
+
+        worker.pending = { requestId, expectedEpoch, resolve, reject, timer };
+        worker.bumpIdleTimer();
+
+        const payload = `${JSON.stringify({ event: 'user', message: { content: String(promptText || '') } })}\n`;
+        try {
+          worker.child.stdin.write(payload, 'utf8');
+        } catch (err) {
+          if (worker.pending?.requestId === requestId) {
+            worker.pending = null;
+            clearTimeout(timer);
+            reject(err);
+          }
+          void this._destroyPredictWorker(worker, 'stdin_write_error');
+        }
+      });
+    };
+
+    const next = this.predictTail.then(run, run);
+    this.predictTail = next.catch(() => {});
+    return next;
+  }
+
+  async runIsolatedOneShot(promptText, { task = 'polish', timeoutMs = POLISH_TIMEOUT_MS } = {}) {
+    if (this.disposed) throw new Error('HeliumInferenceManager disposed');
+    const args = [
+      '--model',
+      this.model,
+      '--disable-slash-commands',
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+      '--mode',
+      'plan',
+    ];
+    const child = this.spawnAgyFn(args, {
+      task,
+      cwd: this.workerCwd,
+      platform: this.platform,
+    });
+    const getStderr = attachBoundedStderr(child.stderr);
+    let cliConversationId = '';
+
+    return await new Promise((resolve, reject) => {
+      let settled = false;
+      let timer = null;
+
+      const finish = async (ok, val) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        await this.terminateFn(child, { platform: this.platform, graceMs: 600 });
+        if (cliConversationId) {
+          this.ledger.markPendingClean(cliConversationId);
+          void this.drainCleanQueue();
+        }
+        if (ok) resolve(val);
+        else reject(val);
+      };
+
+      timer = setTimeout(() => {
+        void finish(false, new Error(`${task} request timeout`));
+      }, timeoutMs);
+      timer.unref?.();
+
+      attachNdjsonReader(child.stdout, (msg) => {
+        if (msg?.event === 'init' && msg?.conversation_id) {
+          cliConversationId = String(msg.conversation_id).trim();
+          this.ledger.markActive(cliConversationId, child.pid || 0, task);
+          return;
+        }
+        if (msg?.event === 'result') {
+          const res = msg.result || {};
+          if (!cliConversationId && res.conversation_id) {
+            cliConversationId = String(res.conversation_id).trim();
+            this.ledger.markActive(cliConversationId, child.pid || 0, task);
+          }
+          if (res.status !== 'SUCCESS') {
+            void finish(false, new Error(res.error || `${task} failed: ${res.status || 'UNKNOWN'}`));
+          } else {
+            void finish(true, {
+              text: String(res.response || ''),
+              cliConversationId,
+            });
+          }
+        }
+      });
+
+      child.stdin?.on('error', (err) => {
+        void finish(false, err);
+      });
+
+      child.on('error', (err) => {
+        void finish(false, err);
+      });
+
+      child.on('exit', (code) => {
+        if (!settled) {
+          void finish(false, new Error(`${task} worker exited (${code}): ${getStderr()}`));
+        }
+      });
+
+      const line = `${JSON.stringify({ event: 'user', message: { content: String(promptText || '') } })}\n`;
+      try {
+        child.stdin.write(line, 'utf8');
+        child.stdin.end();
+      } catch (err) {
+        void finish(false, err);
+      }
+    });
+  }
+
+  polishDraft(promptText) {
+    return this.runIsolatedOneShot(promptText, { task: 'polish', timeoutMs: POLISH_TIMEOUT_MS });
+  }
+
+  generateHandoff(promptText) {
+    return this.runIsolatedOneShot(promptText, { task: 'handoff', timeoutMs: HANDOFF_TIMEOUT_MS });
+  }
+
+  drainCleanQueue() {
+    if (this.cleanPromise) {
+      this.cleanRequestedAgain = true;
+      return this.cleanPromise;
+    }
+    const taskPromise = (async () => {
+      await Promise.resolve();
+      try {
+        do {
+          this.cleanRequestedAgain = false;
+          const items = this.ledger.listCleanable();
+          for (const item of items) {
+            const ok = await this._cleanSingleConversation(item.conversationId);
+            if (ok) {
+              this.ledger.remove(item.conversationId);
+            }
+          }
+        } while (this.cleanRequestedAgain);
+      } finally {
+        if (this.cleanPromise === taskPromise) {
+          this.cleanPromise = null;
+        }
+      }
+    })();
+    this.cleanPromise = taskPromise;
+    return taskPromise;
+  }
+
+  _cleanSingleConversation(conversationId) {
+    const cid = String(conversationId || '').trim();
+    if (!cid) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (ok) => {
+        if (settled) return;
+        settled = true;
+        resolve(ok);
+      };
+      let child;
+      try {
+        child = this.spawnAgyFn(['conversations', 'clean', '-y', cid], {
+          task: 'clean',
+          cwd: this.workerCwd,
+          platform: this.platform,
+        });
+      } catch {
+        done(false);
+        return;
+      }
+      let out = '';
+      child.stdout?.on('data', (c) => {
+        out += String(c || '');
+      });
+      child.stderr?.on('data', (c) => {
+        out += String(c || '');
+      });
+      const timer = setTimeout(() => {
+        void this.terminateFn(child, { platform: this.platform, graceMs: 300 }).finally(() => done(false));
+      }, 10_000);
+      timer.unref?.();
+      child.on('error', () => {
+        clearTimeout(timer);
+        done(false);
+      });
+      child.on('exit', (code) => {
+        clearTimeout(timer);
+        if (code === 0 || /no matching|not found|0 conversation/i.test(out)) {
+          done(true);
+        } else {
+          done(false);
+        }
+      });
+    });
+  }
+
+  async dispose() {
+    this.disposed = true;
+    await this.resetPredictWorker('dispose');
+    await this.drainCleanQueue();
+  }
+}
