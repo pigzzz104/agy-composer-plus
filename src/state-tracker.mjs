@@ -4,37 +4,48 @@ import { findTranscriptPath } from './transcript-parser.mjs';
 
 const STOP_CONFIRM_DEBOUNCE_MS = 600;
 const STALE_NO_BUTTON_RECOVERY_MS = 30_000;
+const THINKING_STALL_TO_ARGS_MS = 4000;
 const RATE_WINDOW_MS = 4000;
 const MAX_TRACKED_CONVERSATIONS = 48;
 
 const TOOL_LABEL_MAP = new Map([
-  ['write_file', '正在写入文件'],
-  ['edit_file', '正在编辑文件'],
-  ['multi_replace_file_content', '正在批量编辑文件'],
-  ['mcp_agy-fast_fast_apply_edits', '正在批量写入改动'],
-  ['read_file', '正在读取文件'],
-  ['mcp_agy-fast_fast_read_slices', '正在读取代码片段'],
-  ['mcp_agy-fast_fast_quick_outline', '正在扫描文件结构'],
-  ['mcp_agy-fast_fast_batch_search', '正在并行检索代码'],
+  ['write_file', '正在写入'],
+  ['edit_file', '正在编辑'],
+  ['multi_replace_file_content', '正在批量编辑'],
+  ['mcp_agy-fast_fast_apply_edits', '正在批量写入'],
+  ['read_file', '正在读取'],
+  ['mcp_agy-fast_fast_read_slices', '正在读取片段'],
+  ['mcp_agy-fast_fast_quick_outline', '正在扫描结构'],
+  ['mcp_agy-fast_fast_batch_search', '正在检索代码'],
   ['grep_search', '正在检索代码'],
   ['find_by_name', '正在查找文件'],
-  ['run_command', '正在执行终端命令'],
-  ['mcp_agy-fast_fast_run_checks', '正在并行运行检查'],
-  ['search_web', '正在检索网络资料'],
+  ['run_command', '正在执行命令'],
+  ['mcp_agy-fast_fast_run_checks', '正在运行检查'],
+  ['search_web', '正在检索网络'],
   ['invoke_subagent', '正在调度子代理'],
   ['ask_question', '等待你确认选项'],
 ]);
 
-export function formatToolPhaseLabel(toolName) {
+export function formatToolPhaseLabel(toolName, toolTarget = '') {
   const clean = String(toolName || '').trim();
-  if (!clean) return '正在执行工具';
-  if (TOOL_LABEL_MAP.has(clean)) return TOOL_LABEL_MAP.get(clean);
-  if (/write|edit|apply/i.test(clean)) return '正在修改文件';
-  if (/read|view|list|outline/i.test(clean)) return '正在读取资料';
-  if (/search|grep|find/i.test(clean)) return '正在检索信息';
-  if (/command|check|exec|shell/i.test(clean)) return '正在执行命令';
-  if (/browser/i.test(clean)) return '正在操作浏览器';
-  return `正在执行 ${clean}`;
+  const target = String(toolTarget || '').trim();
+  let verb = '正在执行工具';
+  if (clean && TOOL_LABEL_MAP.has(clean)) {
+    verb = TOOL_LABEL_MAP.get(clean);
+  } else if (/write|edit|apply/i.test(clean)) {
+    verb = '正在修改';
+  } else if (/read|view|list|outline/i.test(clean)) {
+    verb = '正在读取';
+  } else if (/search|grep|find/i.test(clean)) {
+    verb = '正在检索';
+  } else if (/command|check|exec|shell/i.test(clean)) {
+    verb = '正在执行';
+  } else if (/browser/i.test(clean)) {
+    verb = '正在操作浏览器';
+  } else if (clean) {
+    verb = `正在执行 ${clean}`;
+  }
+  return target ? `${verb} ${target}` : verb;
 }
 
 export class StateTracker {
@@ -72,21 +83,32 @@ export class StateTracker {
       s = {
         conversationId: cid,
         phase: 'idle',
+        subStage: 'idle',
         turnEpoch: 0,
         turnStartedAtMs: 0,
+        lastFinishedAtMs: 0,
         lastHookAtMs: 0,
         lastStreamAtMs: 0,
         lastDomGrowthAtMs: 0,
+        lastThinkingGrowthAtMs: 0,
+        lastResponseGrowthAtMs: 0,
+        thinkingActive: false,
+        thinkingActiveSinceMs: 0,
+        lastThinkingCharCount: -1,
+        lastResponseCharCount: -1,
         lastTranscriptMtimeMs: 0,
         lastTranscriptSize: 0,
         lastChunksBytes: 0,
         lastContentCharCount: -1,
         generatedCharsThisTurn: 0,
         streamBytesThisTurn: 0,
+        thinkingSamples: [],
+        responseSamples: [],
         charSamples: [],
         byteSamples: [],
         activeToolName: '',
         activeToolSummary: '',
+        activeToolTarget: '',
         activeStepTitle: '',
         stageLabel: '',
         stepsDone: 0,
@@ -166,17 +188,25 @@ export class StateTracker {
     return '';
   }
 
-  _startTurnIfIdle(s, now, label = '模型思考中') {
+  _startTurnIfIdle(s, now, label = '思考中') {
     if (s.phase !== 'running') {
       s.phase = 'running';
+      s.subStage = 'thinking';
       s.turnEpoch += 1;
       s.turnStartedAtMs = now;
       s.generatedCharsThisTurn = 0;
       s.streamBytesThisTurn = 0;
+      s.thinkingSamples = [];
+      s.responseSamples = [];
       s.charSamples = [];
       s.byteSamples = [];
+      s.thinkingActive = false;
+      s.thinkingActiveSinceMs = 0;
+      s.lastThinkingGrowthAtMs = 0;
+      s.lastResponseGrowthAtMs = 0;
       s.activeToolName = '';
       s.activeToolSummary = '';
+      s.activeToolTarget = '';
       s.stageLabel = label;
       s.stopButtonMissingSinceMs = 0;
       s.pendingStopTimerAtMs = 0;
@@ -188,9 +218,16 @@ export class StateTracker {
 
   _finishTurn(s, now) {
     s.phase = 'idle';
+    s.subStage = 'idle';
+    s.lastFinishedAtMs = now;
     s.activeToolName = '';
     s.activeToolSummary = '';
+    s.activeToolTarget = '';
     s.stageLabel = '';
+    s.thinkingActive = false;
+    s.thinkingActiveSinceMs = 0;
+    s.thinkingSamples = [];
+    s.responseSamples = [];
     s.charSamples = [];
     s.byteSamples = [];
     s.stopButtonMissingSinceMs = 0;
@@ -216,32 +253,39 @@ export class StateTracker {
     s.updatedAtMs = now;
 
     if (event === 'PreInvocation') {
-      this._startTurnIfIdle(s, now, '模型思考中');
+      this._startTurnIfIdle(s, now, '思考中');
+      s.subStage = 'thinking';
       s.deferredStop = null;
       s.pendingStopTimerAtMs = 0;
       s.activeToolName = '';
       s.activeToolSummary = '';
-      s.stageLabel = '模型思考中';
-      return { accepted: true, shouldPredict: false, turnEpoch: s.turnEpoch };
+      s.activeToolTarget = '';
+      s.stageLabel = '思考中';
+      return { accepted: true, shouldPredict: false, shouldPrewarm: this.isKnownFrontendSession(cid), turnEpoch: s.turnEpoch };
     }
 
     if (event === 'PreToolUse') {
       this._startTurnIfIdle(s, now, '正在执行工具');
+      s.subStage = 'tool_running';
       s.deferredStop = null;
       s.pendingStopTimerAtMs = 0;
       const toolName = String(payload.toolCall?.name || '').trim();
       const summary = String(payload.toolCall?.args?.toolSummary || '').trim();
+      const target = String(payload.toolCall?.args?.toolTarget || '').trim();
       s.activeToolName = toolName;
       s.activeToolSummary = summary;
-      s.stageLabel = summary || formatToolPhaseLabel(toolName);
+      s.activeToolTarget = target;
+      s.stageLabel = target ? formatToolPhaseLabel(toolName, target) : (summary || formatToolPhaseLabel(toolName));
       return { accepted: true, shouldPredict: false, turnEpoch: s.turnEpoch };
     }
 
     if (event === 'PostToolUse') {
       if (s.phase === 'running') {
+        s.subStage = 'thinking';
         s.activeToolName = '';
         s.activeToolSummary = '';
-        s.stageLabel = '正在汇总工具结果';
+        s.activeToolTarget = '';
+        s.stageLabel = '整理工具结果';
       }
       return { accepted: true, shouldPredict: false, turnEpoch: s.turnEpoch };
     }
@@ -305,6 +349,26 @@ export class StateTracker {
       s.activeStepTitle = '';
     }
 
+    const rawThinkCount = Number(payload.thinkingCharCount);
+    const hasThinkCount = Number.isFinite(rawThinkCount) && rawThinkCount >= 0;
+    let thinkDelta = 0;
+    if (hasThinkCount) {
+      if (s.lastThinkingCharCount >= 0 && rawThinkCount > s.lastThinkingCharCount) {
+        thinkDelta = rawThinkCount - s.lastThinkingCharCount;
+      }
+      s.lastThinkingCharCount = rawThinkCount;
+    }
+
+    const rawRespCount = Number(payload.responseCharCount);
+    const hasRespCount = Number.isFinite(rawRespCount) && rawRespCount >= 0;
+    let respDelta = 0;
+    if (hasRespCount) {
+      if (s.lastResponseCharCount >= 0 && rawRespCount > s.lastResponseCharCount) {
+        respDelta = rawRespCount - s.lastResponseCharCount;
+      }
+      s.lastResponseCharCount = rawRespCount;
+    }
+
     const rawCharCount = Number(payload.contentCharCount);
     const hasCharCount = Number.isFinite(rawCharCount) && rawCharCount >= 0;
     let charDelta = 0;
@@ -315,21 +379,59 @@ export class StateTracker {
       s.lastContentCharCount = rawCharCount;
     }
 
-    if (charDelta > 0 || payload.contentGrew) {
+    const thinkActive = Boolean(payload.thinkingActive);
+    if (thinkActive) {
+      if (!s.thinkingActive) {
+        s.thinkingActiveSinceMs = now;
+      }
+      s.thinkingActive = true;
+    } else {
+      s.thinkingActive = false;
+      s.thinkingActiveSinceMs = 0;
+    }
+
+    if (respDelta > 0) {
+      s.lastResponseGrowthAtMs = now;
+      s.lastDomGrowthAtMs = now;
+      if (s.phase === 'running') {
+        s.generatedCharsThisTurn += respDelta;
+        this._pushRateSample(s.responseSamples, now, respDelta);
+        this._pushRateSample(s.charSamples, now, respDelta);
+        if (!s.activeToolName) {
+          s.subStage = 'responding';
+          s.stageLabel = '正在输出回复';
+        }
+      }
+    } else if (thinkDelta > 0) {
+      s.lastThinkingGrowthAtMs = now;
+      s.lastDomGrowthAtMs = now;
+      if (s.phase === 'running') {
+        s.generatedCharsThisTurn += thinkDelta;
+        this._pushRateSample(s.thinkingSamples, now, thinkDelta);
+        this._pushRateSample(s.charSamples, now, thinkDelta);
+        if (!s.activeToolName) {
+          s.subStage = 'thinking';
+          s.stageLabel = '思考中';
+        }
+      }
+    } else if (charDelta > 0 || payload.contentGrew) {
       s.lastDomGrowthAtMs = now;
       if (s.phase === 'running') {
         if (charDelta > 0) {
           s.generatedCharsThisTurn += charDelta;
           this._pushRateSample(s.charSamples, now, charDelta);
         }
-        if (!s.activeToolName) {
-          s.stageLabel = '正在接收模型输出';
+        if (!s.activeToolName && !thinkActive) {
+          s.subStage = 'responding';
+          s.stageLabel = '正在输出回复';
         }
       }
     }
 
-    if (typeof payload.domStageHint === 'string' && payload.domStageHint.trim() && s.phase === 'running' && !s.activeToolName) {
-      s.stageLabel = payload.domStageHint.trim().slice(0, 60);
+    const domHint = typeof payload.domStageHint === 'string' ? payload.domStageHint.trim().slice(0, 60) : '';
+    if (domHint && s.phase === 'running' && !s.activeToolName) {
+      s.subStage = 'tool_running';
+      s.stageLabel = domHint;
     }
 
     let shouldPredict = false;
@@ -453,7 +555,9 @@ export class StateTracker {
       return {
         conversationId: cid,
         phase: 'idle',
+        subStage: 'idle',
         turnEpoch: 0,
+        lastFinishedAtMs: 0,
         stageLabel: '',
         activeStepTitle: '',
         stepsDone: 0,
@@ -484,10 +588,45 @@ export class StateTracker {
     );
     const elapsedSec = s.phase === 'running' && s.turnStartedAtMs > 0 ? Math.max(0, Math.floor((now - s.turnStartedAtMs) / 1000)) : 0;
     const silentSec = s.phase === 'running' && lastActiveAtMs > 0 ? Math.max(0, Math.floor((now - lastActiveAtMs) / 1000)) : 0;
-    const isStale = s.phase === 'running' && silentSec >= Math.max(5, Number(staleWarnSec) || 15);
     const percent = s.stepsTotal > 0 ? Math.round((s.stepsDone / s.stepsTotal) * 100) : null;
-    const liveCharsPerSec = s.phase === 'running' ? this._computeWindowRate(s.charSamples, now) : 0;
+
+    const thinkingCps = s.phase === 'running' ? this._computeWindowRate(s.thinkingSamples, now) : 0;
+    const responseCps = s.phase === 'running' ? this._computeWindowRate(s.responseSamples, now) : 0;
+    const fallbackCps = s.phase === 'running' ? this._computeWindowRate(s.charSamples, now) : 0;
     const liveBytesPerSec = s.phase === 'running' ? this._computeWindowRate(s.byteSamples, now) : 0;
+
+    let subStage = s.phase === 'running' ? s.subStage : 'idle';
+    let effectiveStage = s.stageLabel || (s.phase === 'running' ? (s.activeStepTitle || '思考中') : '');
+    let liveCharsPerSec = fallbackCps;
+
+    if (s.phase === 'running') {
+      const noActiveTool = !s.activeToolName && subStage !== 'tool_running';
+      const respRecent = s.lastResponseGrowthAtMs > 0 && now - s.lastResponseGrowthAtMs < 3500;
+      const thinkRecent = s.lastThinkingGrowthAtMs > 0 && now - s.lastThinkingGrowthAtMs < THINKING_STALL_TO_ARGS_MS;
+      const thinkStallAnchor = Math.max(s.lastThinkingGrowthAtMs, s.thinkingActiveSinceMs, s.turnStartedAtMs);
+      const thinkStalledMs = s.thinkingActive && thinkStallAnchor > 0 ? now - thinkStallAnchor : 0;
+
+      if (s.activeToolName || subStage === 'tool_running') {
+        subStage = 'tool_running';
+      } else if (respRecent || responseCps >= 1) {
+        subStage = 'responding';
+        effectiveStage = '正在输出回复';
+        liveCharsPerSec = responseCps || fallbackCps;
+      } else if (noActiveTool && s.thinkingActive && !thinkRecent && thinkStalledMs >= THINKING_STALL_TO_ARGS_MS) {
+        subStage = 'tool_args_generating';
+        const waitSec = Math.max(1, Math.floor(thinkStalledMs / 1000));
+        effectiveStage = `思考已停，后台生成工具参数或代码 ${waitSec}s`;
+        liveCharsPerSec = 0;
+      } else if (thinkRecent || thinkingCps >= 1 || s.thinkingActive) {
+        subStage = 'thinking';
+        effectiveStage = '思考中';
+        liveCharsPerSec = thinkingCps || fallbackCps;
+      }
+    }
+
+    const baseWarnSec = Math.max(5, Number(staleWarnSec) || 15);
+    const effectiveWarnSec = subStage === 'tool_args_generating' ? Math.max(baseWarnSec, 45) : baseWarnSec;
+    const isStale = s.phase === 'running' && silentSec >= effectiveWarnSec;
     const liveRateText = s.phase === 'running' ? this._formatLiveRate(liveCharsPerSec, liveBytesPerSec) : '';
     const streamActive =
       s.phase === 'running' &&
@@ -496,14 +635,12 @@ export class StateTracker {
         (s.lastTranscriptMtimeMs > 0 && now - s.lastTranscriptMtimeMs < 4000) ||
         (s.lastStreamAtMs > 0 && now - s.lastStreamAtMs < 4000));
 
-    const effectiveStage =
-      s.stageLabel ||
-      (s.phase === 'running' ? (s.activeStepTitle || '模型处理中') : '');
-
     return {
       conversationId: s.conversationId,
       phase: s.phase,
+      subStage,
       turnEpoch: s.turnEpoch,
+      lastFinishedAtMs: s.lastFinishedAtMs,
       stageLabel: effectiveStage,
       activeStepTitle: s.activeStepTitle,
       stepsDone: s.stepsDone,

@@ -107,3 +107,72 @@ test('流式心跳绑定 turnEpoch 并在超过阈值时触发静默告警', () 
   assert.equal(snap.generatedCharsThisTurn, 120);
   assert.match(snap.liveRateText, /字\/s$/);
 });
+
+test('四段子状态拆解：思考停滞进入后台生成工具参数、工具目标文件名与正文输出', () => {
+  let now = 50_000;
+  const tracker = new StateTracker({ nowFn: () => now, findTranscriptFn: () => '' });
+  const cid = '22222222-3333-4444-5555-666666666666';
+
+  tracker.bindTargetConversation('t1', cid);
+  const pre = tracker.recordHookEvent({ conversationId: cid, hookEventName: 'PreInvocation' });
+  assert.equal(pre.shouldPrewarm, true);
+
+  tracker.recordFrontendHeartbeat({
+    targetId: 't1',
+    conversationId: cid,
+    stopButtonPresent: true,
+    thinkingActive: true,
+    thinkingCharCount: 40,
+    responseCharCount: 0,
+  });
+  now += 1000;
+  tracker.recordFrontendHeartbeat({
+    targetId: 't1',
+    conversationId: cid,
+    stopButtonPresent: true,
+    thinkingActive: true,
+    thinkingCharCount: 160,
+    responseCharCount: 0,
+  });
+  let snap = tracker.getSnapshot(cid);
+  assert.equal(snap.subStage, 'thinking');
+  assert.equal(snap.stageLabel, '思考中');
+  assert.match(snap.liveRateText, /字\/s$/);
+
+  now += 5000;
+  tracker.recordFrontendHeartbeat({
+    targetId: 't1',
+    conversationId: cid,
+    stopButtonPresent: true,
+    thinkingActive: true,
+    thinkingCharCount: 160,
+    responseCharCount: 0,
+  });
+  snap = tracker.getSnapshot(cid);
+  assert.equal(snap.subStage, 'tool_args_generating');
+  assert.match(snap.stageLabel, /思考已停，后台生成工具参数或代码/);
+
+  now += 1000;
+  tracker.recordHookEvent({
+    conversationId: cid,
+    hookEventName: 'PreToolUse',
+    toolCall: { name: 'write_file', args: { toolTarget: 'page-bundle.mjs' } },
+  });
+  snap = tracker.getSnapshot(cid);
+  assert.equal(snap.subStage, 'tool_running');
+  assert.equal(snap.stageLabel, '正在写入 page-bundle.mjs');
+
+  now += 1000;
+  tracker.recordHookEvent({ conversationId: cid, hookEventName: 'PostToolUse' });
+  tracker.recordFrontendHeartbeat({
+    targetId: 't1',
+    conversationId: cid,
+    stopButtonPresent: true,
+    thinkingActive: false,
+    thinkingCharCount: 160,
+    responseCharCount: 180,
+  });
+  snap = tracker.getSnapshot(cid);
+  assert.equal(snap.subStage, 'responding');
+  assert.equal(snap.stageLabel, '正在输出回复');
+});

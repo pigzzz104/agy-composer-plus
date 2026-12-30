@@ -1,8 +1,31 @@
 import { existsSync, readFileSync } from 'node:fs';
 import http from 'node:http';
+import { basename } from 'node:path';
 import { resolveLeaseFilePath } from '../src/paths.mjs';
 
 const POST_TIMEOUT_MS = 250;
+
+function extractToolTarget(args) {
+  if (!args || typeof args !== 'object') return '';
+  const pathCandidate =
+    args.Path ||
+    args.path ||
+    args.TargetFile ||
+    args.targetFile ||
+    args.file ||
+    (Array.isArray(args.edits) && args.edits[0]?.path) ||
+    (Array.isArray(args.paths) && args.paths[0]) ||
+    '';
+  if (typeof pathCandidate === 'string' && pathCandidate.trim()) {
+    return basename(pathCandidate.trim().replace(/\\/g, '/')).slice(0, 40);
+  }
+  const cmdCandidate = args.CommandLine || args.command || args.query || '';
+  if (typeof cmdCandidate === 'string' && cmdCandidate.trim()) {
+    const firstLine = cmdCandidate.trim().split(/\r?\n/)[0].replace(/\s+/g, ' ');
+    return firstLine.slice(0, 36);
+  }
+  return '';
+}
 
 function readStdinText() {
   return new Promise((resolve) => {
@@ -98,6 +121,7 @@ async function main() {
             name: payload.toolCall.name || '',
             args: {
               toolSummary: payload.toolCall.args?.toolSummary || '',
+              toolTarget: extractToolTarget(payload.toolCall.args),
             },
           }
         : undefined,

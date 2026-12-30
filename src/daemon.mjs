@@ -217,7 +217,7 @@ export async function startDaemon() {
         const snap = await readTranscriptRecords(transcriptPath);
         if (!snap.ok) return;
         const turns = buildConversationTurns(snap.records);
-        const slice = buildContextSlice(turns, { maxTurns: 3, maxChars: 3500 });
+        const slice = buildContextSlice(turns, { maxTurns: 2, maxChars: 1800 });
         if (!slice) return;
         const res = await helium.predictForConversation(cid, buildPredictPrompt(slice));
         const cleaned = sanitizePredictionOutput(res.text);
@@ -255,6 +255,11 @@ export async function startDaemon() {
       void shutdownFn({ disposePages: false, exitCode: 0 });
     },
     onTriggerPredict: triggerPredict,
+    onPrewarmPredict: (cid) => {
+      if (!shuttingDown && config.features.ghostPredict) {
+        helium.prewarmForConversation(cid);
+      }
+    },
   });
 
   const baseLeasePayload = () => ({

@@ -377,6 +377,27 @@ export class HeliumInferenceManager {
     return worker;
   }
 
+  prewarmForConversation(boundConversationId) {
+    const cid = String(boundConversationId || '').trim();
+    if (!cid || this.disposed) return;
+    if (this.predictWorker && !this.predictWorker.closed && this.predictWorker.boundConversationId === cid) {
+      this.predictWorker.bumpIdleTimer?.();
+      return;
+    }
+    const run = async () => {
+      if (this.disposed) return;
+      if (this.predictWorker && !this.predictWorker.closed && this.predictWorker.boundConversationId === cid) {
+        return;
+      }
+      if (this.predictWorker) {
+        await this._destroyPredictWorker(this.predictWorker, 'prewarm_switch');
+      }
+      this._startPredictWorkerFor(cid);
+    };
+    const next = this.predictTail.then(run, run);
+    this.predictTail = next.catch(() => {});
+  }
+
   predictForConversation(boundConversationId, promptText, { timeoutMs = PREDICT_TIMEOUT_MS } = {}) {
     const cid = String(boundConversationId || '').trim();
     const requestId = randomUUID();

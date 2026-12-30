@@ -1,4 +1,4 @@
-export const BUNDLE_VERSION = '1.1.1';
+export const BUNDLE_VERSION = '1.2.0';
 
 const PAGE_CSS = `
 [data-agy-cp="progress-bar"],
@@ -230,20 +230,18 @@ const PAGE_CSS = `
   animation: agy-cp-spin 0.9s linear infinite;
 }
 .agy-cp-menu {
-  position: absolute;
-  left: 0;
-  bottom: calc(100% + 10px);
-  min-width: 248px;
+  position: fixed;
+  min-width: 244px;
   padding: 8px;
   border-radius: 16px;
-  background-color: color-mix(in oklab, var(--glass, var(--popover, var(--card, #fcfcfd))) clamp(74%, calc(var(--gwt-bubble-opacity-pct, 56%) + 22%), 90%), transparent);
-  background-image: var(--gwt-lg-sheen, none);
+  background-color: color-mix(in oklab, var(--popover, var(--card, #fcfcfd)) 92%, transparent);
+  background-image: var(--gwt-lg-sheen-soft, var(--gwt-lg-sheen, none));
   color: var(--popover-foreground, var(--foreground, #111827));
-  border: 1px solid var(--gwt-lg-border, var(--glass-border, var(--border, rgba(148, 163, 184, 0.24))));
-  backdrop-filter: var(--gwt-lg-panel-backdrop, blur(22px) saturate(1.3));
-  -webkit-backdrop-filter: var(--gwt-lg-panel-backdrop, blur(22px) saturate(1.3));
-  box-shadow: var(--gwt-lg-popover-shadow, 0 14px 38px rgba(15, 23, 42, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.36));
-  z-index: 9999;
+  border: 1px solid var(--gwt-lg-border, var(--glass-border, var(--border, rgba(148, 163, 184, 0.28))));
+  backdrop-filter: blur(26px) saturate(1.45);
+  -webkit-backdrop-filter: blur(26px) saturate(1.45);
+  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.2), 0 2px 8px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.42);
+  z-index: 2147483000;
   display: none;
   flex-direction: column;
   gap: 2px;
@@ -464,13 +462,13 @@ export function buildInjectionExpression({
       staleWarnSec: 15,
     };
     let latestState = null;
-    let latestWorker = null;
     let hasLastHandoff = false;
     let consecutiveFailures = 0;
     let isComposing = false;
     let dismissedPredictionKey = '';
     let lastContentCharCount = -1;
     let lastObservedConversationId = '';
+    let lastTabAcceptAt = 0;
     let polishBusy = false;
     let handoffBusy = false;
     let exportBusy = false;
@@ -648,25 +646,25 @@ export function buildInjectionExpression({
         selectAllInEditor(editor);
         let applied = false;
         try {
-          const dt = new DataTransfer();
-          dt.setData('text/plain', text);
-          const pasteEv = new ClipboardEvent('paste', {
-            clipboardData: dt,
-            bubbles: true,
-            cancelable: true,
-          });
-          editor.dispatchEvent(pasteEv);
+          document.execCommand('insertText', false, text);
           applied = getEditorPlainText(editor) === text;
         } catch {
           applied = false;
         }
 
-        if (!applied) {
+        if (!applied && getEditorPlainText(editor) === beforeText) {
           try {
             editor.focus();
             selectAllInEditor(editor);
-            document.execCommand('insertText', false, text);
-            applied = getEditorPlainText(editor) === text;
+            const dt = new DataTransfer();
+            dt.setData('text/plain', text);
+            const pasteEv = new ClipboardEvent('paste', {
+              clipboardData: dt,
+              bubbles: true,
+              cancelable: true,
+            });
+            editor.dispatchEvent(pasteEv);
+            applied = true;
           } catch {
             applied = false;
           }
@@ -748,7 +746,55 @@ export function buildInjectionExpression({
         domStageHint = rawLabel.replace(/^Running\\s+/i, '').trim().slice(0, 60);
       }
 
-      return { stepsDone, stepsTotal, activeStepTitle, domStageHint };
+      const thinkTriggers = Array.from(document.querySelectorAll('button[data-testid="thinking-collapsible-trigger"]')).filter(
+        (el) => !el.closest('[data-agy-cp]')
+      );
+      let thinkingActive = false;
+      let thinkingCharCount = 0;
+      for (const trig of thinkTriggers) {
+        const label = String(trig.innerText || '').trim();
+        if (/正在思考|thinking/i.test(label)) {
+          thinkingActive = true;
+        }
+        const host = trig.parentElement;
+        if (host) {
+          const fullLen = String(host.innerText || '').length;
+          thinkingCharCount += Math.max(0, fullLen - label.length);
+        }
+      }
+
+      let responseCharCount = 0;
+      const respNodes = Array.from(document.querySelectorAll('[data-testid="agent-response"]')).filter(
+        (el) => !el.closest('[data-agy-cp]')
+      );
+      for (const rn of respNodes) {
+        const walker = document.createTreeWalker(rn, NodeFilter.SHOW_TEXT);
+        let tNode;
+        while ((tNode = walker.nextNode())) {
+          const p = tNode.parentElement;
+          if (!p) continue;
+          if (p.closest('[data-agy-cp]')) continue;
+          if (p.closest('ol')?.querySelector('li[data-testid="step-plan-item"]')) continue;
+          if (p.closest('button[data-testid="thinking-collapsible-trigger"]')) continue;
+          if (p.closest('button[data-testid="tool-group-collapsible"]')) continue;
+          const thinkSibling = p.closest('div')?.querySelector('button[data-testid="thinking-collapsible-trigger"]');
+          if (thinkSibling) continue;
+          const txt = String(tNode.nodeValue || '').trim();
+          if (!txt) continue;
+          if (/^(?:智能体正在工作|进行中|已完成|未开始|正在思考|思考了|thinking|thought for)/i.test(txt)) continue;
+          responseCharCount += txt.length;
+        }
+      }
+
+      return {
+        stepsDone,
+        stepsTotal,
+        activeStepTitle,
+        domStageHint,
+        thinkingActive,
+        thinkingCharCount,
+        responseCharCount,
+      };
     }
 
     function showBanner(text, actions = [], autoHideMs = 0) {
@@ -1411,6 +1457,18 @@ export function buildInjectionExpression({
       }
     }
 
+    function positionPortalMenu() {
+      if (!activeMenu || !activeSplit) return;
+      const splitRect = activeSplit.getBoundingClientRect();
+      const composer = document.querySelector('.surface-composer');
+      const compRect = composer ? composer.getBoundingClientRect() : splitRect;
+      const menuW = 248;
+      const left = Math.max(12, Math.min(window.innerWidth - menuW - 12, splitRect.left));
+      const bottom = Math.max(12, window.innerHeight - compRect.top + 10);
+      activeMenu.style.left = Math.round(left) + 'px';
+      activeMenu.style.bottom = Math.round(bottom) + 'px';
+    }
+
     function closeMenu() {
       if (activeMenu) activeMenu.setAttribute('data-open', '0');
       if (activeSplit) activeSplit.setAttribute('data-menu-open', '0');
@@ -1485,45 +1543,6 @@ export function buildInjectionExpression({
         row.appendChild(sw);
         activeMenu.appendChild(row);
       }
-
-      const sep2 = document.createElement('div');
-      sep2.className = 'agy-cp-menu-sep';
-      activeMenu.appendChild(sep2);
-
-      const workerRow = document.createElement('div');
-      workerRow.className = 'agy-cp-worker-row';
-      const wLabel = document.createElement('span');
-      wLabel.className = 'agy-cp-worker-label';
-      const wDot = document.createElement('span');
-      wDot.className = 'agy-cp-worker-dot';
-      const active = Boolean(latestWorker?.predictWorkerActive);
-      wDot.setAttribute('data-active', active ? '1' : '0');
-      const wText = document.createElement('span');
-      wText.textContent = active
-        ? ('Helium 热进程 ' + (latestWorker.predictTurnsUsed || 0) + '/' + (latestWorker.maxTurnsPerWorker || 20))
-        : 'Helium 预测进程空闲';
-      wLabel.appendChild(wDot);
-      wLabel.appendChild(wText);
-
-      const resetBtn = document.createElement('button');
-      resetBtn.type = 'button';
-      resetBtn.className = 'agy-cp-mini-link';
-      resetBtn.textContent = '重置';
-      resetBtn.addEventListener('click', async (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        try {
-          const res = await apiFetch('/api/worker/reset', { method: 'POST', timeoutMs: 8000 });
-          if (res.worker) latestWorker = res.worker;
-          renderMenuContent();
-          showBanner('预测进程已重置', [], 2000);
-        } catch {
-          showBanner('重置失败', [], 2200);
-        }
-      });
-      workerRow.appendChild(wLabel);
-      workerRow.appendChild(resetBtn);
-      activeMenu.appendChild(workerRow);
     }
 
     function updateToolbarState() {
@@ -1638,21 +1657,25 @@ export function buildInjectionExpression({
               closeMenu();
             } else {
               renderMenuContent();
+              positionPortalMenu();
               activeMenu?.setAttribute('data-open', '1');
               activeSplit?.setAttribute('data-menu-open', '1');
             }
           });
 
-          const menu = document.createElement('div');
-          menu.className = 'agy-cp-menu';
-          menu.setAttribute('data-agy-cp', 'menu');
-          menu.setAttribute('data-open', '0');
+          let menu = document.body.querySelector('[data-agy-cp="menu"]');
+          if (!menu) {
+            menu = document.createElement('div');
+            menu.className = 'agy-cp-menu';
+            menu.setAttribute('data-agy-cp', 'menu');
+            menu.setAttribute('data-open', '0');
+            document.body.appendChild(menu);
+          }
 
           split.appendChild(polishBtn);
           split.appendChild(div);
           split.appendChild(dropBtn);
           tb.appendChild(split);
-          tb.appendChild(menu);
           anchor.anchorChild.insertAdjacentElement('afterend', tb);
           activeToolbar = tb;
           activeSplit = split;
@@ -1663,7 +1686,7 @@ export function buildInjectionExpression({
           }
           activeToolbar = existing;
           activeSplit = existing.querySelector('.agy-cp-split');
-          activeMenu = existing.querySelector('[data-agy-cp="menu"]');
+          activeMenu = document.body.querySelector('[data-agy-cp="menu"]') || activeMenu;
         }
       }
       updateAllViews();
@@ -1695,12 +1718,14 @@ export function buildInjectionExpression({
       }
 
       if (ev.key === 'Tab' && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        if (Date.now() - lastTabAcceptAt < 250) return;
         if (isComposing || isPopupMenuVisible(activeEditor)) return;
         if (getEditorPlainText(activeEditor) !== '' || hasStructuredDraftNodes(activeEditor)) return;
         const route = parseRoute();
         if (!route.conversationId || latestState?.conversationId !== route.conversationId) return;
         const predText = latestState?.prediction?.text || '';
         if (!predText) return;
+        lastTabAcceptAt = Date.now();
         ev.preventDefault();
         ev.stopPropagation();
         dismissedPredictionKey = route.conversationId + ':' + (latestState?.prediction?.turnEpoch || 0) + ':' + predText;
@@ -1728,8 +1753,20 @@ export function buildInjectionExpression({
 
     const onDocClick = (ev) => {
       if (disposed) return;
-      if (activeMenu && activeMenu.getAttribute('data-open') === '1' && !activeToolbar?.contains(ev.target)) {
+      if (
+        activeMenu &&
+        activeMenu.getAttribute('data-open') === '1' &&
+        !activeToolbar?.contains(ev.target) &&
+        !activeMenu.contains(ev.target)
+      ) {
         closeMenu();
+      }
+    };
+
+    const onWinResize = () => {
+      if (disposed) return;
+      if (activeMenu && activeMenu.getAttribute('data-open') === '1') {
+        positionPortalMenu();
       }
     };
 
@@ -1738,6 +1775,7 @@ export function buildInjectionExpression({
     document.addEventListener('compositionstart', onCompositionStart, true);
     document.addEventListener('compositionend', onCompositionEnd, true);
     document.addEventListener('click', onDocClick, false);
+    window.addEventListener('resize', onWinResize);
 
     let mountTimer = null;
     function scheduleEnsureMounted() {
@@ -1782,7 +1820,15 @@ export function buildInjectionExpression({
         document.querySelector('button[data-testid="input-cancel-button"]') ||
         document.querySelector('button.agy-stop-button');
       const stopButtonPresent = Boolean(stopBtn && stopBtn.getBoundingClientRect().width > 0);
-      const { stepsDone, stepsTotal, activeStepTitle, domStageHint } = readDomStepsAndStage();
+      const {
+        stepsDone,
+        stepsTotal,
+        activeStepTitle,
+        domStageHint,
+        thinkingActive,
+        thinkingCharCount,
+        responseCharCount,
+      } = readDomStepsAndStage();
       const charCount = computeFilteredConversationCharCount();
       const contentGrew = lastContentCharCount >= 0 && charCount > lastContentCharCount;
       lastContentCharCount = charCount;
@@ -1798,6 +1844,9 @@ export function buildInjectionExpression({
             stepsDone,
             stepsTotal,
             activeStepTitle,
+            thinkingActive,
+            thinkingCharCount,
+            responseCharCount,
             contentCharCount: charCount,
             contentGrew,
             domStageHint,
@@ -1807,7 +1856,6 @@ export function buildInjectionExpression({
         consecutiveFailures = 0;
         const curRoute = parseRoute();
         if (res.config) config = res.config;
-        if (res.worker) latestWorker = res.worker;
         hasLastHandoff = Boolean(res.hasLastHandoff);
         if (res.state && curRoute.conversationId === route.conversationId && res.state.conversationId === curRoute.conversationId) {
           latestState = res.state;
@@ -1823,7 +1871,13 @@ export function buildInjectionExpression({
         }
       } finally {
         if (!disposed) {
-          const nextMs = consecutiveFailures >= 3 ? 5000 : (latestState?.phase === 'running' ? 600 : 1200);
+          const waitingPrediction =
+            latestState?.phase === 'idle' &&
+            !latestState?.prediction &&
+            Boolean(config?.features?.ghostPredict) &&
+            latestState?.lastFinishedAtMs > 0 &&
+            Date.now() - latestState.lastFinishedAtMs < 6000;
+          const nextMs = consecutiveFailures >= 3 ? 5000 : (waitingPrediction ? 350 : (latestState?.phase === 'running' ? 600 : 1200));
           heartbeatTimer = setTimeout(() => void sendHeartbeat(), nextMs);
         }
       }
@@ -1841,6 +1895,7 @@ export function buildInjectionExpression({
       document.removeEventListener('compositionstart', onCompositionStart, true);
       document.removeEventListener('compositionend', onCompositionEnd, true);
       document.removeEventListener('click', onDocClick, false);
+      window.removeEventListener('resize', onWinResize);
       document.querySelectorAll('[data-agy-cp]').forEach((el) => el.remove());
       document.querySelectorAll('[data-agy-cp-ghost-host]').forEach((el) => el.removeAttribute('data-agy-cp-ghost-host'));
     }

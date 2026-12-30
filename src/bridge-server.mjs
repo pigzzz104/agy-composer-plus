@@ -225,6 +225,7 @@ export async function startBridgeServer({
   getAllowedOrigins = () => new Set(),
   onYieldRequested = null,
   onTriggerPredict = null,
+  onPrewarmPredict = null,
   exportsDir = EXPORTS_DIR,
   handoffsDir = HANDOFFS_DIR,
   pickSavePathFn = pickSaveMarkdownPath,
@@ -320,6 +321,9 @@ export async function startBridgeServer({
         const body = await readJsonBody(req);
         const result = stateTracker.recordHookEvent(body);
         const cfg = getConfig();
+        if (result.shouldPrewarm && cfg.features.ghostPredict && typeof onPrewarmPredict === 'function') {
+          onPrewarmPredict(String(body.conversationId || ''));
+        }
         if (result.shouldPredict && cfg.features.ghostPredict && typeof onTriggerPredict === 'function') {
           onTriggerPredict(String(body.conversationId || ''), result.turnEpoch);
         }
