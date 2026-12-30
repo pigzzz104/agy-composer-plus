@@ -275,3 +275,60 @@ test('思考态与无关页面字符增长期间绝不误显示正在输出回�
   snap = tracker.getSnapshot(cid);
   assert.notEqual(snap.stageLabel, '正在输出回复');
 });
+
+test('停止按钮消失但工作气泡仍活跃时保持显示，识别 Running 工具与折叠工作焦点且 22s 不误报静默', () => {
+  let now = 100_000;
+  const tracker = new StateTracker({ nowFn: () => now, findTranscriptFn: () => '' });
+  const cid = '44444444-5555-6666-7777-888888888888';
+
+  tracker.bindTargetConversation('t1', cid);
+  tracker.recordFrontendHeartbeat({
+    targetId: 't1',
+    conversationId: cid,
+    stopButtonPresent: true,
+    agentWorkingDom: true,
+    domFocusLabel: '检查现有单元测试并规划修复方案',
+    runningToolCount: 1,
+    domStageHint: '运行全量单测',
+  });
+  let snap = tracker.getSnapshot(cid, { staleWarnSec: 15 });
+  assert.equal(snap.phase, 'running');
+  assert.equal(snap.subStage, 'tool_running');
+  assert.equal(snap.stageLabel, '正在执行 运行全量单测');
+
+  now += 22_000;
+  tracker.recordFrontendHeartbeat({
+    targetId: 't1',
+    conversationId: cid,
+    stopButtonPresent: false,
+    agentWorkingDom: true,
+    domFocusLabel: '检查现有单元测试并规划修复方案',
+    runningToolCount: 0,
+    domStageHint: '',
+  });
+  snap = tracker.getSnapshot(cid, { staleWarnSec: 15 });
+  assert.equal(snap.phase, 'running');
+  assert.equal(snap.subStage, 'working_focus');
+  assert.equal(snap.stageLabel, '检查现有单元测试并规划修复方案');
+  assert.equal(snap.isStale, false);
+
+  now += 26_000;
+  snap = tracker.getSnapshot(cid, { staleWarnSec: 15 });
+  assert.equal(snap.isStale, true);
+
+  now += 5000;
+  tracker.recordFrontendHeartbeat({
+    targetId: 't1',
+    conversationId: cid,
+    stopButtonPresent: false,
+    agentWorkingDom: false,
+  });
+  now += 4500;
+  tracker.recordFrontendHeartbeat({
+    targetId: 't1',
+    conversationId: cid,
+    stopButtonPresent: false,
+    agentWorkingDom: false,
+  });
+  assert.equal(tracker.getSnapshot(cid).phase, 'idle');
+});

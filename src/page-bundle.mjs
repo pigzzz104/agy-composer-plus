@@ -1,4 +1,4 @@
-export const BUNDLE_VERSION = '1.4.1';
+export const BUNDLE_VERSION = '1.4.2';
 
 const PAGE_CSS = `
 [data-agy-cp="progress-bar"] {
@@ -843,20 +843,74 @@ export function buildInjectionExpression({
         }
       }
 
-      const runningToolBtns = Array.from(
-        document.querySelectorAll('button[data-testid="tool-group-collapsible"], button')
-      ).filter((b) => {
-        if (b.closest('[data-agy-cp]') || !isAfterAnchor(b, lastUserAnchor)) return false;
-        const label = String(b.getAttribute('aria-label') || b.innerText || '').trim();
-        return /^Running\\s+/i.test(label);
-      });
-      const runningToolCount = runningToolBtns.length;
-      let domStageHint = '';
-      if (runningToolBtns.length > 0) {
-        const latestBtn = runningToolBtns[runningToolBtns.length - 1];
-        const rawLabel = String(latestBtn.getAttribute('aria-label') || latestBtn.innerText || '').split(/\\r?\\n/)[0];
-        domStageHint = rawLabel.replace(/^Running\\s+/i, '').trim().slice(0, 60);
+      const latestResp = Array.from(document.querySelectorAll('[data-testid="agent-response"]'))
+        .filter((el) => !el.closest('[data-agy-cp]') && isAfterAnchor(el, lastUserAnchor))
+        .pop() || null;
+
+      const respHeading = String(latestResp?.querySelector('h6')?.textContent || '').trim();
+      const permBtn = document.querySelector('button[data-testid="permissions-selector-trigger"]');
+      const permAria = String(permBtn?.getAttribute('aria-label') || '').trim();
+      const hasElapsedTimer = Boolean(latestResp?.querySelector('[data-testid="tool-group-elapsed"]'));
+      const agentWorkingDom =
+        /智能体正在工作|agent is working/i.test(respHeading) ||
+        /智能体正在运行|agent is running|while running/i.test(permAria) ||
+        hasElapsedTimer;
+
+      let domFocusLabel = '';
+      if (latestResp) {
+        const focusBtns = Array.from(latestResp.querySelectorAll('button[data-testid="tool-group-collapsible"]'));
+        const activeFocusBtn =
+          focusBtns.find((b) => Boolean(b.querySelector('[data-testid="tool-group-elapsed"]'))) ||
+          focusBtns[focusBtns.length - 1] ||
+          null;
+        if (activeFocusBtn) {
+          domFocusLabel = String(
+            activeFocusBtn.getAttribute('aria-label') ||
+              activeFocusBtn.querySelector('.shimmer-text-content')?.textContent ||
+              activeFocusBtn.innerText ||
+              ''
+          )
+            .split(/\\r?\\n/)[0]
+            .trim()
+            .slice(0, 60);
+        }
       }
+
+      const runningLabels = [];
+      const runningRoot = latestResp || document;
+      const runningSpans = Array.from(runningRoot.querySelectorAll('span')).filter((s) => {
+        if (s.closest('[data-agy-cp]')) return false;
+        if (!latestResp && !isAfterAnchor(s, lastUserAnchor)) return false;
+        return /^(?:Running|正在运行)$/i.test(String(s.textContent || '').trim());
+      });
+      for (const sp of runningSpans) {
+        const siblingText = String(sp.nextElementSibling?.textContent || '').replace(/\\s+/g, ' ').trim();
+        const parentText = String(sp.parentElement?.innerText || '')
+          .replace(/\\s+/g, ' ')
+          .replace(/^(?:Running|正在运行)\\s*/i, '')
+          .trim();
+        const picked = (siblingText || parentText).slice(0, 60);
+        if (picked) runningLabels.push(picked);
+      }
+
+      if (runningLabels.length === 0) {
+        const runningToolBtns = Array.from(
+          runningRoot.querySelectorAll('button[data-testid="tool-group-collapsible"], button')
+        ).filter((b) => {
+          if (b.closest('[data-agy-cp]')) return false;
+          if (!latestResp && !isAfterAnchor(b, lastUserAnchor)) return false;
+          const label = String(b.getAttribute('aria-label') || b.innerText || '').trim();
+          return /^Running\\s+/i.test(label);
+        });
+        for (const btn of runningToolBtns) {
+          const rawLabel = String(btn.getAttribute('aria-label') || btn.innerText || '').split(/\\r?\\n/)[0];
+          const clean = rawLabel.replace(/^Running\\s+/i, '').trim().slice(0, 60);
+          if (clean) runningLabels.push(clean);
+        }
+      }
+
+      const runningToolCount = runningLabels.length;
+      const domStageHint = runningLabels.length > 0 ? runningLabels[runningLabels.length - 1] : '';
 
       const thinkTriggers = Array.from(document.querySelectorAll('button[data-testid="thinking-collapsible-trigger"]')).filter(
         (el) => !el.closest('[data-agy-cp]') && isAfterAnchor(el, lastUserAnchor)
@@ -909,6 +963,8 @@ export function buildInjectionExpression({
         stepsDone,
         stepsTotal,
         activeStepTitle,
+        agentWorkingDom,
+        domFocusLabel,
         domStageHint,
         runningToolCount,
         thinkingActive,
@@ -1995,6 +2051,8 @@ export function buildInjectionExpression({
         stepsDone,
         stepsTotal,
         activeStepTitle,
+        agentWorkingDom,
+        domFocusLabel,
         domStageHint,
         runningToolCount,
         thinkingActive,
@@ -2016,6 +2074,8 @@ export function buildInjectionExpression({
             conversationId: route.conversationId,
             project: route.project,
             stopButtonPresent,
+            agentWorkingDom,
+            domFocusLabel,
             stepsDone,
             stepsTotal,
             activeStepTitle,

@@ -98,6 +98,9 @@ export class StateTracker {
         thinkingActiveSinceMs: 0,
         waitingForUser: false,
         waitingLabel: '',
+        agentWorkingDom: false,
+        domFocusLabel: '',
+        domStageHint: '',
         runningToolCount: 0,
         lastThinkingCharCount: -1,
         lastResponseCharCount: -1,
@@ -209,6 +212,9 @@ export class StateTracker {
       s.thinkingActiveSinceMs = 0;
       s.waitingForUser = false;
       s.waitingLabel = '';
+      s.agentWorkingDom = false;
+      s.domFocusLabel = '';
+      s.domStageHint = '';
       s.runningToolCount = 0;
       s.lastThinkingGrowthAtMs = 0;
       s.lastResponseGrowthAtMs = 0;
@@ -239,6 +245,9 @@ export class StateTracker {
     s.thinkingActiveSinceMs = 0;
     s.waitingForUser = false;
     s.waitingLabel = '';
+    s.agentWorkingDom = false;
+    s.domFocusLabel = '';
+    s.domStageHint = '';
     s.runningToolCount = 0;
     s.thinkingSamples = [];
     s.responseSamples = [];
@@ -364,7 +373,10 @@ export class StateTracker {
     const now = this.nowFn();
     const s = this.getOrCreate(cid);
     const stopPresent = Boolean(payload.stopButtonPresent);
+    const agentWorkingDom = Boolean(payload.agentWorkingDom);
     s.stopButtonPresent = stopPresent;
+    s.agentWorkingDom = agentWorkingDom;
+    s.domFocusLabel = typeof payload.domFocusLabel === 'string' ? payload.domFocusLabel.trim().slice(0, 60) : '';
 
     if (Number.isFinite(payload.stepsDone) && Number.isFinite(payload.stepsTotal) && payload.stepsTotal > 0) {
       s.stepsDone = Math.max(0, Math.min(payload.stepsTotal, Math.round(payload.stepsDone)));
@@ -472,16 +484,26 @@ export class StateTracker {
     }
 
     const domHint = typeof payload.domStageHint === 'string' ? payload.domStageHint.trim().slice(0, 60) : '';
+    const prevDomHint = s.domStageHint;
+    s.domStageHint = domHint;
     if (domHint && s.phase === 'running' && !s.activeToolName) {
       s.stopButtonMissingSinceMs = 0;
       s.subStage = 'tool_running';
-      s.stageLabel = s.runningToolCount > 1 ? `并行执行 ${s.runningToolCount} 项 ${domHint}` : domHint;
+      s.stageLabel = s.runningToolCount > 1 ? `并行执行 ${s.runningToolCount} 项 ${domHint}` : `正在执行 ${domHint}`;
+      if (domHint !== prevDomHint) {
+        s.lastDomGrowthAtMs = now;
+      }
+    } else if (!domHint && !s.activeToolName && s.runningToolCount === 0 && s.phase === 'running' && s.subStage === 'tool_running') {
+      s.subStage = 'thinking';
+      s.stageLabel = s.domFocusLabel || '思考中';
     }
 
     let shouldPredict = false;
     let finishedTurnEpoch = s.turnEpoch;
 
+    const uiRunning = stopPresent || agentWorkingDom;
     const hasLiveEvidence =
+      agentWorkingDom ||
       Boolean(s.activeToolName) ||
       Boolean(domHint) ||
       s.waitingForUser ||
@@ -493,12 +515,20 @@ export class StateTracker {
       Boolean(payload.contentGrew) ||
       (s.lastStreamAtMs > 0 && now - s.lastStreamAtMs < 2500);
 
-    if (stopPresent) {
+    if (uiRunning) {
       s.stopButtonMissingSinceMs = 0;
       if (s.phase !== 'running') {
         const inCooldown = s.lastFinishedAtMs > 0 && now - s.lastFinishedAtMs < POST_STOP_COOLDOWN_MS;
         if (!inCooldown) {
-          this._startTurnIfIdle(s, now, '思考中');
+          const initLabel = domHint
+            ? (s.runningToolCount > 1 ? `并行执行 ${s.runningToolCount} 项 ${domHint}` : `正在执行 ${domHint}`)
+            : (s.domFocusLabel || '思考中');
+          this._startTurnIfIdle(s, now, initLabel);
+          s.agentWorkingDom = agentWorkingDom;
+          s.domFocusLabel = typeof payload.domFocusLabel === 'string' ? payload.domFocusLabel.trim().slice(0, 60) : '';
+          s.domStageHint = domHint;
+          s.runningToolCount = Number.isFinite(payload.runningToolCount) ? Math.max(0, Math.round(payload.runningToolCount)) : 0;
+          if (domHint) s.subStage = 'tool_running';
         }
       }
     } else if (s.phase === 'running') {
@@ -677,8 +707,11 @@ export class StateTracker {
         subStage = 'waiting_user';
         effectiveStage = s.waitingLabel || '等待你确认操作';
         liveCharsPerSec = 0;
-      } else if (s.activeToolName || subStage === 'tool_running' || s.runningToolCount > 0) {
+      } else if (s.activeToolName || Boolean(s.domStageHint) || s.runningToolCount > 0) {
         subStage = 'tool_running';
+        if (!s.activeToolName && s.domStageHint) {
+          effectiveStage = s.runningToolCount > 1 ? `并行执行 ${s.runningToolCount} 项 ${s.domStageHint}` : `正在执行 ${s.domStageHint}`;
+        }
       } else if (noActiveTool && s.thinkingActive && s.thinkingExpanded && !thinkRecent && thinkStalledMs >= THINKING_STALL_TO_ARGS_MS) {
         subStage = 'tool_args_generating';
         const waitSec = Math.max(1, Math.floor(thinkStalledMs / 1000));
@@ -687,7 +720,7 @@ export class StateTracker {
       } else if (noActiveTool && s.thinkingActive && !s.thinkingExpanded) {
         subStage = 'thinking';
         const activeSec = Math.max(1, Math.floor(thinkStalledMs / 1000));
-        effectiveStage = activeSec >= 6 ? `思考或生成工具参数中 ${activeSec}s` : '思考中';
+        effectiveStage = activeSec >= 6 ? `思考或生成工具参数中 ${activeSec}s` : (s.domFocusLabel || '思考中');
         liveCharsPerSec = thinkingCps;
       } else if (s.thinkingActive) {
         subStage = 'thinking';
@@ -701,6 +734,10 @@ export class StateTracker {
         subStage = 'thinking';
         effectiveStage = '思考中';
         liveCharsPerSec = thinkingCps;
+      } else if (s.agentWorkingDom && s.domFocusLabel) {
+        subStage = 'working_focus';
+        effectiveStage = s.domFocusLabel;
+        liveCharsPerSec = 0;
       }
     }
 
@@ -708,7 +745,10 @@ export class StateTracker {
     const effectiveWarnSec =
       subStage === 'waiting_user'
         ? Infinity
-        : (subStage === 'tool_args_generating' || (subStage === 'thinking' && s.thinkingActive && !s.thinkingExpanded))
+        : (subStage === 'tool_running' ||
+            subStage === 'tool_args_generating' ||
+            subStage === 'working_focus' ||
+            (subStage === 'thinking' && s.thinkingActive && !s.thinkingExpanded))
           ? Math.max(baseWarnSec, 45)
           : baseWarnSec;
     const isStale = s.phase === 'running' && Number.isFinite(effectiveWarnSec) && silentSec >= effectiveWarnSec;
