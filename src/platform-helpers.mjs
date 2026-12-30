@@ -410,26 +410,46 @@ export async function terminateProcessTree(
   await waitForExit(800);
 }
 
+export function buildDarwinSaveDialogScript(defaultName = 'conversation.md', initialDir = '') {
+  const safeName = String(defaultName || 'conversation.md').replace(/[\\/:*?"<>|]+/g, '-');
+  const escapedName = safeName.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const cleanDir = String(initialDir || '').trim();
+  const escapedDir = cleanDir.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const lines = ['try', 'set loc to missing value'];
+  if (escapedDir) {
+    lines.push('try', `set loc to (POSIX file "${escapedDir}" as alias)`, 'end try');
+  }
+  lines.push(
+    'if loc is not missing value then',
+    `set f to choose file name with prompt "导出干净 Markdown" default name "${escapedName}" default location loc`,
+    'else',
+    `set f to choose file name with prompt "导出干净 Markdown" default name "${escapedName}"`,
+    'end if',
+    'POSIX path of f',
+    'on error number -128',
+    '"__CANCELLED__"',
+    'end try'
+  );
+  return lines.join('\n');
+}
+
 export async function pickSaveMarkdownPath({
   defaultName = 'conversation.md',
   initialDir = '',
   platform = process.platform,
 } = {}) {
   const safeName = String(defaultName || 'conversation.md').replace(/[\\/:*?"<>|]+/g, '-');
+  const cleanInitialDir = String(initialDir || '').trim();
+  if (cleanInitialDir) {
+    try {
+      ensureDirSync(cleanInitialDir);
+    } catch {
+      // 忽略目录预建失败，交由对话框回退默认位置
+    }
+  }
 
   if (platform === 'darwin') {
-    const escapedName = safeName.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-    const dirClause = initialDir
-      ? ` default location (POSIX file "${String(initialDir).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}")`
-      : '';
-    const script = [
-      'try',
-      `set f to choose file name with prompt "导出干净 Markdown" default name "${escapedName}"${dirClause}`,
-      'POSIX path of f',
-      'on error number -128',
-      '"__CANCELLED__"',
-      'end try',
-    ].join('\n');
+    const script = buildDarwinSaveDialogScript(safeName, cleanInitialDir);
     return new Promise((resolve) => {
       execFile('osascript', ['-e', script], { timeout: 120_000, encoding: 'utf8' }, (err, stdout, stderr) => {
         if (err) {

@@ -6,6 +6,7 @@ import test from 'node:test';
 import {
   atomicWriteFileSync,
   buildAgySpawnSpec,
+  buildDarwinSaveDialogScript,
   buildWindowsBatchSpawnSpec,
   decodeBase64Utf8,
   encodePowerShellUtf16Base64,
@@ -117,4 +118,12 @@ test('Windows 进程树终止在根进程存活时优先执行 taskkill', async 
   });
 
   assert.deepEqual(events, ['stdin_end', 'taskkill:43210']);
+});
+
+test('macOS 保存对话框 AppleScript 使用 alias 转换并在目录异常时安全回退', () => {
+  const script = buildDarwinSaveDialogScript('chat:1/2.md', '/Users/test/.gemini/exports');
+  assert.match(script, /POSIX file "\/Users\/test\/\.gemini\/exports" as alias/);
+  assert.match(script, /default name "chat-1-2\.md"/);
+  assert.match(script, /if loc is not missing value then/);
+  assert.match(script, /on error number -128/);
 });

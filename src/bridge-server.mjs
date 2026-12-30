@@ -506,6 +506,7 @@ export async function startBridgeServer({
           return;
         }
 
+        ensureDirSync(exportsDir);
         const picked = await pickSavePathFn({
           defaultName: defaultFileName,
           initialDir: exportsDir,

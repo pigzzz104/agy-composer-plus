@@ -1,4 +1,4 @@
-export const BUNDLE_VERSION = '1.4.2';
+export const BUNDLE_VERSION = '1.4.3';
 
 const PAGE_CSS = `
 [data-agy-cp="progress-bar"] {
@@ -1671,13 +1671,14 @@ export function buildInjectionExpression({
     function positionPortalMenu() {
       if (!activeMenu || !activeSplit) return;
       const splitRect = activeSplit.getBoundingClientRect();
-      const composer = document.querySelector('.surface-composer');
-      const compRect = composer ? composer.getBoundingClientRect() : splitRect;
       const menuW = 248;
       const left = Math.max(12, Math.min(window.innerWidth - menuW - 12, splitRect.left));
-      const bottom = Math.max(12, window.innerHeight - compRect.top + 10);
+      const bottom = Math.max(12, window.innerHeight - splitRect.top + 8);
+      const maxH = Math.max(140, Math.floor(splitRect.top - 20));
       activeMenu.style.left = Math.round(left) + 'px';
       activeMenu.style.bottom = Math.round(bottom) + 'px';
+      activeMenu.style.maxHeight = maxH + 'px';
+      activeMenu.style.overflowY = 'auto';
     }
 
     function closeMenu() {
