@@ -9,7 +9,7 @@ import { HeliumInferenceManager, SessionLedger } from '../src/helium-worker.mjs'
 
 function createMockChild(cliCid, replyMap, { splitUtf8 = false } = {}) {
   const child = new EventEmitter();
-  child.pid = Math.floor(Math.random() * 10000) + 20000;
+  child.pid = 999900 + Math.floor(Math.random() * 90);
   child.exitCode = null;
   child.signalCode = null;
   child.stdin = new PassThrough();

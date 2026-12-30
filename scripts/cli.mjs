@@ -2,6 +2,12 @@ import { existsSync, readFileSync } from 'node:fs';
 import http from 'node:http';
 import { discoverAntigravityTargets } from '../src/cdp-targets.mjs';
 import { loadConfig, updateConfigTransactional } from '../src/config-store.mjs';
+import {
+  inspectLauncherStatus,
+  installCompatibleLauncher,
+  relaunchWithDebug,
+  uninstallOwnLauncher,
+} from '../src/launcher.mjs';
 import { resolveLeaseFilePath } from '../src/paths.mjs';
 import { isPidAlive, resolveAgyBinarySync } from '../src/platform-helpers.mjs';
 
@@ -81,7 +87,8 @@ function printHelp() {
       '',
       'Commands:',
       '  status                            查看守护进程、CDP 目标、配置与 Helium 预测进程状态',
-      '  doctor                            跨平台环境自检，检查 Node、agy CLI 与 DevToolsActivePort',
+      '  doctor                            跨平台环境自检，检查 Node、agy CLI、CDP 与启动器状态',
+      '  launcher <status|install|relaunch|uninstall> [--force]  检查、生成或复用兼容调试启动器',
       '  toggle <feature> <on|off>         开关模块: progressBar | ghostPredict | draftPolish | exportHandoff',
       '  stale-warn <seconds>              设置静默卡死告警阈值，范围 5 至 120 秒',
       '  max-turns <count>                 设置单会话预测热进程轮数上限，范围 1 至 50',
@@ -130,6 +137,7 @@ async function main() {
   if (cmd === 'doctor') {
     const agy = resolveAgyBinarySync();
     const cdp = await discoverAntigravityTargets();
+    const launcher = await inspectLauncherStatus({ forceRefresh: true });
     const lease = readLease();
     console.log(
       JSON.stringify(
@@ -142,12 +150,43 @@ async function main() {
           devToolsPortFiles: cdp.foundPortFiles,
           cdpLivePorts: cdp.livePorts,
           cdpTargets: cdp.targets.map((t) => ({ targetId: t.targetId, type: t.type, url: t.url })),
+          launcher,
           daemonLeaseAlive: Boolean(lease && isPidAlive(lease.pid)),
         },
         null,
         2
       )
     );
+    return;
+  }
+
+  if (cmd === 'launcher') {
+    const sub = arg1 || 'status';
+    const forceOwn = process.argv.includes('--force');
+    if (sub === 'status') {
+      console.log(JSON.stringify(await inspectLauncherStatus({ forceRefresh: true }), null, 2));
+      return;
+    }
+    if (sub === 'install') {
+      const res = await installCompatibleLauncher({ forceOwn });
+      console.log(JSON.stringify(res, null, 2));
+      if (!res.ok) process.exitCode = 1;
+      return;
+    }
+    if (sub === 'relaunch') {
+      const res = await relaunchWithDebug({ useExistingLauncher: !forceOwn });
+      console.log(JSON.stringify(res, null, 2));
+      if (!res.ok) process.exitCode = 1;
+      return;
+    }
+    if (sub === 'uninstall') {
+      const res = await uninstallOwnLauncher();
+      console.log(JSON.stringify(res, null, 2));
+      if (!res.ok) process.exitCode = 1;
+      return;
+    }
+    console.error('参数错误: launcher <status|install|relaunch|uninstall> [--force]');
+    process.exitCode = 1;
     return;
   }
 

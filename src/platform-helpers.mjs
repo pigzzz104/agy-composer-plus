@@ -230,6 +230,21 @@ export function runWindowsPowerShell(
   });
 }
 
+export function spawnDetachedPowerShell(script, { env = process.env, windowStyleHidden = true } = {}) {
+  const exe = resolveWindowsPowerShell(env);
+  const args = ['-NoProfile', '-NonInteractive'];
+  if (windowStyleHidden) args.push('-WindowStyle', 'Hidden');
+  args.push('-EncodedCommand', encodePowerShellUtf16Base64(script));
+  const child = spawn(exe, args, {
+    detached: true,
+    windowsHide: true,
+    stdio: 'ignore',
+    env,
+  });
+  child.unref();
+  return child;
+}
+
 export function parseAgyCandidatesFromPathList(rawLines, platform = process.platform) {
   const lines = String(rawLines || '')
     .split(/\r?\n/)
