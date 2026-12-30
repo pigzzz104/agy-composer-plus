@@ -94,7 +94,11 @@ export class StateTracker {
         lastThinkingGrowthAtMs: 0,
         lastResponseGrowthAtMs: 0,
         thinkingActive: false,
+        thinkingExpanded: false,
         thinkingActiveSinceMs: 0,
+        waitingForUser: false,
+        waitingLabel: '',
+        runningToolCount: 0,
         lastThinkingCharCount: -1,
         lastResponseCharCount: -1,
         lastTranscriptMtimeMs: 0,
@@ -201,7 +205,11 @@ export class StateTracker {
       s.charSamples = [];
       s.byteSamples = [];
       s.thinkingActive = false;
+      s.thinkingExpanded = false;
       s.thinkingActiveSinceMs = 0;
+      s.waitingForUser = false;
+      s.waitingLabel = '';
+      s.runningToolCount = 0;
       s.lastThinkingGrowthAtMs = 0;
       s.lastResponseGrowthAtMs = 0;
       s.activeToolName = '';
@@ -227,7 +235,11 @@ export class StateTracker {
     s.activeToolTarget = '';
     s.stageLabel = '';
     s.thinkingActive = false;
+    s.thinkingExpanded = false;
     s.thinkingActiveSinceMs = 0;
+    s.waitingForUser = false;
+    s.waitingLabel = '';
+    s.runningToolCount = 0;
     s.thinkingSamples = [];
     s.responseSamples = [];
     s.charSamples = [];
@@ -256,6 +268,8 @@ export class StateTracker {
     if (event === 'PreInvocation') {
       this._startTurnIfIdle(s, now, '思考中');
       s.subStage = 'thinking';
+      s.waitingForUser = false;
+      s.waitingLabel = '';
       s.pendingStop = null;
       s.stopButtonMissingSinceMs = 0;
       s.activeToolName = '';
@@ -268,6 +282,8 @@ export class StateTracker {
     if (event === 'PreToolUse') {
       this._startTurnIfIdle(s, now, '正在执行工具');
       s.subStage = 'tool_running';
+      s.waitingForUser = false;
+      s.waitingLabel = '';
       s.pendingStop = null;
       s.stopButtonMissingSinceMs = 0;
       const toolName = String(payload.toolCall?.name || '').trim();
@@ -387,15 +403,22 @@ export class StateTracker {
     }
 
     const thinkActive = Boolean(payload.thinkingActive);
+    const thinkExpanded = Boolean(payload.thinkingExpanded);
     if (thinkActive) {
       if (!s.thinkingActive) {
         s.thinkingActiveSinceMs = now;
       }
       s.thinkingActive = true;
+      s.thinkingExpanded = thinkExpanded;
     } else {
       s.thinkingActive = false;
+      s.thinkingExpanded = false;
       s.thinkingActiveSinceMs = 0;
     }
+
+    s.waitingForUser = Boolean(payload.waitingForUser);
+    s.waitingLabel = typeof payload.waitingLabel === 'string' ? payload.waitingLabel.trim().slice(0, 40) : '';
+    s.runningToolCount = Number.isFinite(payload.runningToolCount) ? Math.max(0, Math.round(payload.runningToolCount)) : 0;
 
     if (respDelta > 0) {
       s.lastResponseGrowthAtMs = now;
@@ -442,7 +465,7 @@ export class StateTracker {
     if (domHint && s.phase === 'running' && !s.activeToolName) {
       s.stopButtonMissingSinceMs = 0;
       s.subStage = 'tool_running';
-      s.stageLabel = domHint;
+      s.stageLabel = s.runningToolCount > 1 ? `并行执行 ${s.runningToolCount} 项 ${domHint}` : domHint;
     }
 
     let shouldPredict = false;
@@ -451,6 +474,8 @@ export class StateTracker {
     const hasLiveEvidence =
       Boolean(s.activeToolName) ||
       Boolean(domHint) ||
+      s.waitingForUser ||
+      s.runningToolCount > 0 ||
       thinkActive ||
       respDelta > 0 ||
       thinkDelta > 0 ||
@@ -632,23 +657,32 @@ export class StateTracker {
     let liveCharsPerSec = fallbackCps;
 
     if (s.phase === 'running') {
-      const noActiveTool = !s.activeToolName && subStage !== 'tool_running';
+      const noActiveTool = !s.activeToolName && subStage !== 'tool_running' && s.runningToolCount === 0;
       const respRecent = s.lastResponseGrowthAtMs > 0 && now - s.lastResponseGrowthAtMs < 3500;
       const thinkRecent = s.lastThinkingGrowthAtMs > 0 && now - s.lastThinkingGrowthAtMs < THINKING_STALL_TO_ARGS_MS;
       const thinkStallAnchor = Math.max(s.lastThinkingGrowthAtMs, s.thinkingActiveSinceMs, s.turnStartedAtMs);
       const thinkStalledMs = s.thinkingActive && thinkStallAnchor > 0 ? now - thinkStallAnchor : 0;
 
-      if (s.activeToolName || subStage === 'tool_running') {
+      if (s.waitingForUser) {
+        subStage = 'waiting_user';
+        effectiveStage = s.waitingLabel || '等待你确认操作';
+        liveCharsPerSec = 0;
+      } else if (s.activeToolName || subStage === 'tool_running' || s.runningToolCount > 0) {
         subStage = 'tool_running';
       } else if (respRecent || responseCps >= 1) {
         subStage = 'responding';
         effectiveStage = '正在输出回复';
         liveCharsPerSec = responseCps || fallbackCps;
-      } else if (noActiveTool && s.thinkingActive && !thinkRecent && thinkStalledMs >= THINKING_STALL_TO_ARGS_MS) {
+      } else if (noActiveTool && s.thinkingActive && s.thinkingExpanded && !thinkRecent && thinkStalledMs >= THINKING_STALL_TO_ARGS_MS) {
         subStage = 'tool_args_generating';
         const waitSec = Math.max(1, Math.floor(thinkStalledMs / 1000));
         effectiveStage = `思考已停，后台生成工具参数或代码 ${waitSec}s`;
         liveCharsPerSec = 0;
+      } else if (noActiveTool && s.thinkingActive && !s.thinkingExpanded) {
+        subStage = 'thinking';
+        const activeSec = Math.max(1, Math.floor(thinkStalledMs / 1000));
+        effectiveStage = activeSec >= 6 ? `思考或生成工具参数中 ${activeSec}s` : '思考中';
+        liveCharsPerSec = thinkingCps || fallbackCps;
       } else if (thinkRecent || thinkingCps >= 1 || s.thinkingActive) {
         subStage = 'thinking';
         effectiveStage = '思考中';
@@ -657,8 +691,13 @@ export class StateTracker {
     }
 
     const baseWarnSec = Math.max(5, Number(staleWarnSec) || 15);
-    const effectiveWarnSec = subStage === 'tool_args_generating' ? Math.max(baseWarnSec, 45) : baseWarnSec;
-    const isStale = s.phase === 'running' && silentSec >= effectiveWarnSec;
+    const effectiveWarnSec =
+      subStage === 'waiting_user'
+        ? Infinity
+        : (subStage === 'tool_args_generating' || (subStage === 'thinking' && s.thinkingActive && !s.thinkingExpanded))
+          ? Math.max(baseWarnSec, 45)
+          : baseWarnSec;
+    const isStale = s.phase === 'running' && Number.isFinite(effectiveWarnSec) && silentSec >= effectiveWarnSec;
     const liveRateText = s.phase === 'running' ? this._formatLiveRate(liveCharsPerSec, liveBytesPerSec) : '';
     const streamActive =
       s.phase === 'running' &&

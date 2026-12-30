@@ -134,6 +134,7 @@ test('四段子状态拆解：思考停滞进入后台生成工具参数、工�
     conversationId: cid,
     stopButtonPresent: true,
     thinkingActive: true,
+    thinkingExpanded: true,
     thinkingCharCount: 40,
     responseCharCount: 0,
   });
@@ -143,6 +144,7 @@ test('四段子状态拆解：思考停滞进入后台生成工具参数、工�
     conversationId: cid,
     stopButtonPresent: true,
     thinkingActive: true,
+    thinkingExpanded: true,
     thinkingCharCount: 160,
     responseCharCount: 0,
   });
@@ -157,12 +159,39 @@ test('四段子状态拆解：思考停滞进入后台生成工具参数、工�
     conversationId: cid,
     stopButtonPresent: true,
     thinkingActive: true,
+    thinkingExpanded: true,
     thinkingCharCount: 160,
     responseCharCount: 0,
   });
   snap = tracker.getSnapshot(cid);
   assert.equal(snap.subStage, 'tool_args_generating');
   assert.match(snap.stageLabel, /思考已停，后台生成工具参数或代码/);
+
+  now += 1000;
+  tracker.recordFrontendHeartbeat({
+    targetId: 't1',
+    conversationId: cid,
+    stopButtonPresent: true,
+    thinkingActive: true,
+    thinkingExpanded: false,
+    thinkingCharCount: 0,
+    responseCharCount: 0,
+  });
+  snap = tracker.getSnapshot(cid);
+  assert.equal(snap.subStage, 'thinking');
+  assert.match(snap.stageLabel, /思考或生成工具参数中/);
+
+  now += 1000;
+  tracker.recordFrontendHeartbeat({
+    targetId: 't1',
+    conversationId: cid,
+    stopButtonPresent: true,
+    waitingForUser: true,
+    waitingLabel: '等待你确认操作',
+  });
+  snap = tracker.getSnapshot(cid);
+  assert.equal(snap.subStage, 'waiting_user');
+  assert.equal(snap.isStale, false);
 
   now += 1000;
   tracker.recordHookEvent({

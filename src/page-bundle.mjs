@@ -1,9 +1,9 @@
-export const BUNDLE_VERSION = '1.3.2';
+export const BUNDLE_VERSION = '1.4.0';
 
 const PAGE_CSS = `
 [data-agy-cp="progress-bar"] {
   position: fixed;
-  z-index: 2147482000;
+  z-index: 25;
   display: none;
   align-items: center;
   justify-content: space-between;
@@ -25,7 +25,7 @@ const PAGE_CSS = `
 }
 [data-agy-cp="action-banner"] {
   position: fixed;
-  z-index: 2147482100;
+  z-index: 26;
   display: none;
   align-items: center;
   justify-content: space-between;
@@ -270,7 +270,7 @@ const PAGE_CSS = `
   backdrop-filter: blur(26px) saturate(1.45);
   -webkit-backdrop-filter: blur(26px) saturate(1.45);
   box-shadow: 0 18px 42px rgba(15, 23, 42, 0.2), 0 2px 8px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.42);
-  z-index: 2147483000;
+  z-index: 35;
   display: none;
   flex-direction: column;
   gap: 2px;
@@ -780,21 +780,50 @@ export function buildInjectionExpression({
       return totalChars;
     }
 
+    function isBlockingOverlayOpen() {
+      const modals = document.querySelectorAll(
+        '[role="dialog"], [aria-modal="true"], [data-testid*="lightbox"], [data-testid*="image-viewer"], [data-testid*="media-viewer"]'
+      );
+      for (const el of modals) {
+        if (el.closest('[data-agy-cp]')) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width >= window.innerWidth * 0.45 && r.height >= window.innerHeight * 0.45) {
+          return true;
+        }
+      }
+      const fixedEls = document.querySelectorAll('body > div, body > section');
+      for (const el of fixedEls) {
+        if (el.hasAttribute('data-agy-cp') || el.id?.includes('usage-monitor') || el.id?.includes('gwt')) continue;
+        const cs = getComputedStyle(el);
+        if (cs.position !== 'fixed') continue;
+        const z = Number(cs.zIndex);
+        if (!Number.isFinite(z) || z < 30) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width >= window.innerWidth * 0.7 && r.height >= window.innerHeight * 0.7) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function isAfterAnchor(el, anchor) {
+      if (!anchor) return true;
+      return Boolean(anchor.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+    }
+
     function readDomStepsAndStage() {
       let stepsDone = 0;
       let stepsTotal = 0;
       let activeStepTitle = '';
 
-      const userBubbles = Array.from(document.querySelectorAll('button[aria-label="撤销到此处"], button[aria-label="Undo to here"]')).filter(
-        (el) => !el.closest('[data-agy-cp]')
-      );
-      const lastUserAnchor = userBubbles.length > 0 ? userBubbles[userBubbles.length - 1] : null;
+      const userMsgs = Array.from(
+        document.querySelectorAll('[data-testid="user-message"], button[aria-label="撤销到此处"], button[aria-label="Undo to here"]')
+      ).filter((el) => !el.closest('[data-agy-cp]'));
+      const lastUserAnchor = userMsgs.length > 0 ? userMsgs[userMsgs.length - 1] : null;
 
-      const planItemsAll = Array.from(document.querySelectorAll('li[data-testid="step-plan-item"]')).filter((el) => {
-        if (el.closest('[data-agy-cp]')) return false;
-        if (!lastUserAnchor) return true;
-        return Boolean(lastUserAnchor.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
-      });
+      const planItemsAll = Array.from(document.querySelectorAll('li[data-testid="step-plan-item"]')).filter(
+        (el) => !el.closest('[data-agy-cp]') && isAfterAnchor(el, lastUserAnchor)
+      );
       if (planItemsAll.length > 0) {
         const lastItem = planItemsAll[planItemsAll.length - 1];
         const latestList = lastItem.closest('ol, ul') || lastItem.parentElement;
@@ -813,56 +842,64 @@ export function buildInjectionExpression({
         }
       }
 
+      const runningToolBtns = Array.from(
+        document.querySelectorAll('button[data-testid="tool-group-collapsible"], button')
+      ).filter((b) => {
+        if (b.closest('[data-agy-cp]') || !isAfterAnchor(b, lastUserAnchor)) return false;
+        const label = String(b.getAttribute('aria-label') || b.innerText || '').trim();
+        return /^Running\\s+/i.test(label);
+      });
+      const runningToolCount = runningToolBtns.length;
       let domStageHint = '';
-      const runningBtn =
-        document.querySelector('button[data-testid="tool-group-collapsible"][aria-label^="Running "]') ||
-        Array.from(document.querySelectorAll('button')).find((b) => {
-          if (b.closest('[data-agy-cp]')) return false;
-          const label = String(b.getAttribute('aria-label') || b.innerText || '').trim();
-          return /^Running\\s+/i.test(label);
-        });
-      if (runningBtn) {
-        const rawLabel = String(runningBtn.getAttribute('aria-label') || runningBtn.innerText || '').split(/\\r?\\n/)[0];
+      if (runningToolBtns.length > 0) {
+        const latestBtn = runningToolBtns[runningToolBtns.length - 1];
+        const rawLabel = String(latestBtn.getAttribute('aria-label') || latestBtn.innerText || '').split(/\\r?\\n/)[0];
         domStageHint = rawLabel.replace(/^Running\\s+/i, '').trim().slice(0, 60);
       }
 
       const thinkTriggers = Array.from(document.querySelectorAll('button[data-testid="thinking-collapsible-trigger"]')).filter(
-        (el) => !el.closest('[data-agy-cp]')
+        (el) => !el.closest('[data-agy-cp]') && isAfterAnchor(el, lastUserAnchor)
       );
       let thinkingActive = false;
+      let thinkingExpanded = false;
       let thinkingCharCount = 0;
       for (const trig of thinkTriggers) {
         const label = String(trig.innerText || '').trim();
-        if (/正在思考|thinking/i.test(label)) {
+        const isActive = /正在思考|thinking/i.test(label);
+        if (isActive) {
           thinkingActive = true;
+          if (trig.getAttribute('aria-expanded') === 'true') {
+            thinkingExpanded = true;
+          }
         }
-        const host = trig.parentElement;
-        if (host) {
-          const fullLen = String(host.innerText || '').length;
+        const container = trig.parentElement?.parentElement || trig.parentElement;
+        if (container && trig.getAttribute('aria-expanded') === 'true') {
+          const fullLen = String(container.innerText || '').length;
           thinkingCharCount += Math.max(0, fullLen - label.length);
         }
       }
 
       let responseCharCount = 0;
-      const respNodes = Array.from(document.querySelectorAll('[data-testid="agent-response"]')).filter(
-        (el) => !el.closest('[data-agy-cp]')
+      const plannerTexts = Array.from(document.querySelectorAll('[data-testid="planner-response-text"]')).filter(
+        (el) => !el.closest('[data-agy-cp]') && isAfterAnchor(el, lastUserAnchor)
       );
-      for (const rn of respNodes) {
-        const walker = document.createTreeWalker(rn, NodeFilter.SHOW_TEXT);
-        let tNode;
-        while ((tNode = walker.nextNode())) {
-          const p = tNode.parentElement;
-          if (!p) continue;
-          if (p.closest('[data-agy-cp]')) continue;
-          if (p.closest('ol')?.querySelector('li[data-testid="step-plan-item"]')) continue;
-          if (p.closest('button[data-testid="thinking-collapsible-trigger"]')) continue;
-          if (p.closest('button[data-testid="tool-group-collapsible"]')) continue;
-          const thinkSibling = p.closest('div')?.querySelector('button[data-testid="thinking-collapsible-trigger"]');
-          if (thinkSibling) continue;
-          const txt = String(tNode.nodeValue || '').trim();
-          if (!txt) continue;
-          if (/^(?:智能体正在工作|进行中|已完成|未开始|正在思考|思考了|thinking|thought for)/i.test(txt)) continue;
-          responseCharCount += txt.length;
+      for (const pt of plannerTexts) {
+        responseCharCount += String(pt.innerText || '').trim().length;
+      }
+
+      let waitingForUser = false;
+      let waitingLabel = '';
+      const turnCards = Array.from(document.querySelectorAll('[data-testid="turn-cards-container"]')).filter(
+        (el) => !el.closest('[data-agy-cp]') && isAfterAnchor(el, lastUserAnchor)
+      );
+      for (const tc of turnCards) {
+        const approvalBtn = Array.from(tc.querySelectorAll('button')).find((b) =>
+          /^(?:允许|批准|继续|确认|allow|approve|proceed|accept|submit)$/i.test(String(b.innerText || '').trim())
+        );
+        if (approvalBtn && approvalBtn.getBoundingClientRect().width > 0) {
+          waitingForUser = true;
+          waitingLabel = '等待你确认操作';
+          break;
         }
       }
 
@@ -871,9 +908,13 @@ export function buildInjectionExpression({
         stepsTotal,
         activeStepTitle,
         domStageHint,
+        runningToolCount,
         thinkingActive,
+        thinkingExpanded,
         thinkingCharCount,
         responseCharCount,
+        waitingForUser,
+        waitingLabel,
       };
     }
 
@@ -1007,9 +1048,11 @@ export function buildInjectionExpression({
 
     function updateProgressBarDisplay() {
       if (!activeProgressBar) return;
+      const blockedByModal = isBlockingOverlayOpen();
       const visible =
         Boolean(config?.features?.progressBar) &&
-        latestState?.phase === 'running';
+        latestState?.phase === 'running' &&
+        !blockedByModal;
 
       if (!visible) {
         if (lastProgressKey !== 'hidden') {
@@ -1951,9 +1994,13 @@ export function buildInjectionExpression({
         stepsTotal,
         activeStepTitle,
         domStageHint,
+        runningToolCount,
         thinkingActive,
+        thinkingExpanded,
         thinkingCharCount,
         responseCharCount,
+        waitingForUser,
+        waitingLabel,
       } = readDomStepsAndStage();
       const charCount = computeFilteredConversationCharCount();
       const contentGrew = lastContentCharCount >= 0 && charCount > lastContentCharCount;
@@ -1970,9 +2017,13 @@ export function buildInjectionExpression({
             stepsDone,
             stepsTotal,
             activeStepTitle,
+            runningToolCount,
             thinkingActive,
+            thinkingExpanded,
             thinkingCharCount,
             responseCharCount,
+            waitingForUser,
+            waitingLabel,
             contentCharCount: charCount,
             contentGrew,
             domStageHint,
