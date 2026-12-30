@@ -15,6 +15,18 @@ Antigravity 桌面端与 IDE 的输入增强和主对话进度插件。插件基
 
 未安装 `agy` CLI 时，进度条与干净 Markdown 导出仍可独立正常工作，后台不会反复崩溃；完成 `agy` 安装并登录后，预测、润色与交接摘要会自动恢复可用。
 
+## 实测截图
+
+### 主对话任务阶段进度条
+
+![主对话任务阶段进度条](assets/screenshots/progress-bar.png)
+
+### 下拉菜单与日夜主题自适应
+
+| 日间浅色主题 | 夜间深色主题 |
+| :---: | :---: |
+| ![日间浅色主题下拉菜单](assets/screenshots/menu-light.png) | ![夜间深色主题下拉菜单](assets/screenshots/menu-dark.png) |
+
 ## 环境要求
 
 1. **Node.js 22 及以上版本**：插件使用 Node.js 原生 ESM 与内置全局 `WebSocket`。
