@@ -1174,8 +1174,6 @@ export function buildInjectionExpression({
       const turnCards = Array.from((latestResp || mainRoot).querySelectorAll('[data-testid="turn-cards-container"]')).filter(
         (el) => !el.closest('[data-agy-cp]') && !isAuxiliaryOrBranchNode(el) && (latestResp || isAfterAnchor(el, lastUserAnchor))
       );
-        (el) => !el.closest('[data-agy-cp]') && isAfterAnchor(el, lastUserAnchor)
-      );
       for (const tc of turnCards) {
         const approvalBtn = Array.from(tc.querySelectorAll('button')).find((b) =>
           /^(?:允许|批准|继续|确认|allow|approve|proceed|accept|submit)$/i.test(String(b.innerText || '').trim())

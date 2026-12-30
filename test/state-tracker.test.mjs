@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { buildDisposeExpression, buildInjectionExpression } from '../src/page-bundle.mjs';
 import { StateTracker } from '../src/state-tracker.mjs';
 
 test('回合运行中按钮短暂缺失或有正文增长不闪烁结束，且 Stop 后冷却窗阻止残留按钮重启', () => {
@@ -405,4 +406,16 @@ test('最终回复正文开始增长时即使思考触发器滞后也立即切�
   assert.equal(snap.subStage, 'responding');
   assert.equal(snap.stageLabel, '正在输出回复');
   assert.match(snap.liveRateText, /字\/s$/);
+});
+
+test('页面注入与卸载脚本编译语法合法', () => {
+  const expr = buildInjectionExpression({
+    bridgePort: 65500,
+    bridgeToken: 'test-token',
+    daemonInstanceId: 'inst-1',
+    targetId: 'target-1',
+    config: { features: { progressBar: true, ghostPredict: true, draftPolish: true, exportHandoff: true } },
+  });
+  assert.doesNotThrow(() => new Function(expr));
+  assert.doesNotThrow(() => new Function(buildDisposeExpression('inst-1')));
 });
