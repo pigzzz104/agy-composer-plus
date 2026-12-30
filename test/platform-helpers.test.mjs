@@ -38,6 +38,15 @@ test('Windows agy 解析优先 .exe 再回退 .cmd', () => {
   );
   assert.equal(ordered[0], 'C:\\Users\\u\\.local\\bin\\agy.exe');
 
+  const hitOfficialWin = resolveAgyBinarySync({
+    env: { APPDATA: 'C:\\Users\\u\\AppData\\Roaming', LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local', PATH: '' },
+    platform: 'win32',
+    homeDir: 'C:\\Users\\u',
+    existsFn: (p) => p.endsWith('Local\\agy\\bin\\agy.exe'),
+  });
+  assert.equal(hitOfficialWin.source, 'discovered');
+  assert.equal(hitOfficialWin.isBatch, false);
+
   const hitCmd = resolveAgyBinarySync({
     env: { APPDATA: 'C:\\Users\\u\\AppData\\Roaming', LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local', PATH: '' },
     platform: 'win32',

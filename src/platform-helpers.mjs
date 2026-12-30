@@ -280,6 +280,7 @@ export function resolveAgyBinarySync({ env = process.env, platform = process.pla
       candidates.push(win32Path.join(dir, 'agy.exe'));
     }
     candidates.push(
+      win32Path.join(localAppData, 'agy', 'bin', 'agy.exe'),
       win32Path.join(homeDir, '.local', 'bin', 'agy.exe'),
       win32Path.join(localAppData, 'Programs', 'antigravity', 'agy.exe'),
       win32Path.join(localAppData, 'Antigravity', 'agy.exe')

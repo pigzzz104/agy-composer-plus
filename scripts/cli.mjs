@@ -136,6 +136,7 @@ async function main() {
 
   if (cmd === 'doctor') {
     const agy = resolveAgyBinarySync();
+    const agyExists = agy.source !== 'fallback' && existsSync(agy.path);
     const cdp = await discoverAntigravityTargets();
     const launcher = await inspectLauncherStatus({ forceRefresh: true });
     const lease = readLease();
@@ -146,7 +147,7 @@ async function main() {
           nodeVersion: process.version,
           nodeExecPath: process.execPath,
           hasWebSocket: typeof globalThis.WebSocket === 'function',
-          agyBinary: agy,
+          agyBinary: { ...agy, exists: agyExists },
           devToolsPortFiles: cdp.foundPortFiles,
           cdpLivePorts: cdp.livePorts,
           cdpTargets: cdp.targets.map((t) => ({ targetId: t.targetId, type: t.type, url: t.url })),
