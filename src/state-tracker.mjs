@@ -2,8 +2,9 @@ import { existsSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { findTranscriptPath } from './transcript-parser.mjs';
 
-const STOP_CONFIRM_DEBOUNCE_MS = 600;
-const STALE_NO_BUTTON_RECOVERY_MS = 30_000;
+const STOP_CONFIRM_DEBOUNCE_MS = 500;
+const NO_HOOK_IDLE_RECOVERY_MS = 4000;
+const POST_STOP_COOLDOWN_MS = 2500;
 const THINKING_STALL_TO_ARGS_MS = 4000;
 const RATE_WINDOW_MS = 4000;
 const MAX_TRACKED_CONVERSATIONS = 48;
@@ -115,8 +116,7 @@ export class StateTracker {
         stepsTotal: 0,
         stopButtonPresent: false,
         stopButtonMissingSinceMs: 0,
-        pendingStopTimerAtMs: 0,
-        deferredStop: null,
+        pendingStop: null,
         transcriptPath: '',
         workspacePaths: [],
         prediction: null,
@@ -207,10 +207,12 @@ export class StateTracker {
       s.activeToolName = '';
       s.activeToolSummary = '';
       s.activeToolTarget = '';
+      s.activeStepTitle = '';
+      s.stepsDone = 0;
+      s.stepsTotal = 0;
       s.stageLabel = label;
       s.stopButtonMissingSinceMs = 0;
-      s.pendingStopTimerAtMs = 0;
-      s.deferredStop = null;
+      s.pendingStop = null;
       s.lastHookAtMs = Math.max(s.lastHookAtMs, now);
       s.prediction = null;
     }
@@ -231,8 +233,7 @@ export class StateTracker {
     s.charSamples = [];
     s.byteSamples = [];
     s.stopButtonMissingSinceMs = 0;
-    s.pendingStopTimerAtMs = 0;
-    s.deferredStop = null;
+    s.pendingStop = null;
     s.updatedAtMs = now;
   }
 
@@ -255,8 +256,8 @@ export class StateTracker {
     if (event === 'PreInvocation') {
       this._startTurnIfIdle(s, now, '思考中');
       s.subStage = 'thinking';
-      s.deferredStop = null;
-      s.pendingStopTimerAtMs = 0;
+      s.pendingStop = null;
+      s.stopButtonMissingSinceMs = 0;
       s.activeToolName = '';
       s.activeToolSummary = '';
       s.activeToolTarget = '';
@@ -267,8 +268,8 @@ export class StateTracker {
     if (event === 'PreToolUse') {
       this._startTurnIfIdle(s, now, '正在执行工具');
       s.subStage = 'tool_running';
-      s.deferredStop = null;
-      s.pendingStopTimerAtMs = 0;
+      s.pendingStop = null;
+      s.stopButtonMissingSinceMs = 0;
       const toolName = String(payload.toolCall?.name || '').trim();
       const summary = String(payload.toolCall?.args?.toolSummary || '').trim();
       const target = String(payload.toolCall?.args?.toolTarget || '').trim();
@@ -282,6 +283,8 @@ export class StateTracker {
     if (event === 'PostToolUse') {
       if (s.phase === 'running') {
         s.subStage = 'thinking';
+        s.pendingStop = null;
+        s.stopButtonMissingSinceMs = 0;
         s.activeToolName = '';
         s.activeToolSummary = '';
         s.activeToolTarget = '';
@@ -293,15 +296,19 @@ export class StateTracker {
     if (event === 'Stop') {
       const reason = String(payload.terminationReason || '').trim();
       const isNormal = !reason || reason === 'NO_TOOL_CALL';
-      if (s.stopButtonPresent && s.phase === 'running' && now - s.turnStartedAtMs < 4000) {
-        s.pendingStopTimerAtMs = now + 300;
-        s.deferredStop = { reason, isNormal, turnEpoch: s.turnEpoch, atMs: now };
-        return { accepted: true, shouldPredict: false, deferredStop: true, turnEpoch: s.turnEpoch };
+      if (s.phase !== 'running') {
+        const turnEpoch = s.turnEpoch;
+        const shouldPredict = isNormal && this.isKnownFrontendSession(cid) && now - s.lastFinishedAtMs > 500;
+        return { accepted: true, shouldPredict, turnEpoch };
       }
-      const turnEpoch = s.turnEpoch;
-      this._finishTurn(s, now);
-      const shouldPredict = isNormal && this.isKnownFrontendSession(cid);
-      return { accepted: true, shouldPredict, turnEpoch };
+      s.pendingStop = {
+        reason,
+        isNormal,
+        turnEpoch: s.turnEpoch,
+        atMs: now,
+        confirmAfterMs: now + STOP_CONFIRM_DEBOUNCE_MS,
+      };
+      return { accepted: true, shouldPredict: false, deferredStop: true, turnEpoch: s.turnEpoch };
     }
 
     return { accepted: true, shouldPredict: false, turnEpoch: s.turnEpoch };
@@ -394,6 +401,8 @@ export class StateTracker {
       s.lastResponseGrowthAtMs = now;
       s.lastDomGrowthAtMs = now;
       if (s.phase === 'running') {
+        s.pendingStop = null;
+        s.stopButtonMissingSinceMs = 0;
         s.generatedCharsThisTurn += respDelta;
         this._pushRateSample(s.responseSamples, now, respDelta);
         this._pushRateSample(s.charSamples, now, respDelta);
@@ -406,6 +415,8 @@ export class StateTracker {
       s.lastThinkingGrowthAtMs = now;
       s.lastDomGrowthAtMs = now;
       if (s.phase === 'running') {
+        s.pendingStop = null;
+        s.stopButtonMissingSinceMs = 0;
         s.generatedCharsThisTurn += thinkDelta;
         this._pushRateSample(s.thinkingSamples, now, thinkDelta);
         this._pushRateSample(s.charSamples, now, thinkDelta);
@@ -417,6 +428,7 @@ export class StateTracker {
     } else if (charDelta > 0 || payload.contentGrew) {
       s.lastDomGrowthAtMs = now;
       if (s.phase === 'running') {
+        s.stopButtonMissingSinceMs = 0;
         if (charDelta > 0) {
           s.generatedCharsThisTurn += charDelta;
           this._pushRateSample(s.charSamples, now, charDelta);
@@ -430,6 +442,8 @@ export class StateTracker {
 
     const domHint = typeof payload.domStageHint === 'string' ? payload.domStageHint.trim().slice(0, 60) : '';
     if (domHint && s.phase === 'running' && !s.activeToolName) {
+      s.pendingStop = null;
+      s.stopButtonMissingSinceMs = 0;
       s.subStage = 'tool_running';
       s.stageLabel = domHint;
     }
@@ -437,26 +451,49 @@ export class StateTracker {
     let shouldPredict = false;
     let finishedTurnEpoch = s.turnEpoch;
 
+    const hasLiveEvidence =
+      Boolean(s.activeToolName) ||
+      Boolean(domHint) ||
+      thinkActive ||
+      respDelta > 0 ||
+      thinkDelta > 0 ||
+      charDelta > 0 ||
+      Boolean(payload.contentGrew) ||
+      (s.lastStreamAtMs > 0 && now - s.lastStreamAtMs < 2500);
+
     if (stopPresent) {
       s.stopButtonMissingSinceMs = 0;
       if (s.phase !== 'running') {
-        this._startTurnIfIdle(s, now, '模型处理中');
+        const inCooldown = s.lastFinishedAtMs > 0 && now - s.lastFinishedAtMs < POST_STOP_COOLDOWN_MS;
+        if (!inCooldown) {
+          this._startTurnIfIdle(s, now, '思考中');
+        }
+      } else if (s.pendingStop && now >= s.pendingStop.confirmAfterMs && hasLiveEvidence) {
+        s.pendingStop = null;
       }
     } else if (s.phase === 'running') {
-      const recentDeferredStop = s.deferredStop && now - s.deferredStop.atMs <= 2000;
-      if (recentDeferredStop) {
-        finishedTurnEpoch = s.deferredStop.turnEpoch || s.turnEpoch;
-        shouldPredict = Boolean(s.deferredStop.isNormal && this.isKnownFrontendSession(cid));
-        this._finishTurn(s, now);
-      } else if (s.stopButtonMissingSinceMs === 0) {
-        s.stopButtonMissingSinceMs = now;
-      } else if (now - s.stopButtonMissingSinceMs >= STOP_CONFIRM_DEBOUNCE_MS) {
-        const noRecentHook = now - s.lastHookAtMs >= STOP_CONFIRM_DEBOUNCE_MS;
-        if (noRecentHook || now - s.stopButtonMissingSinceMs >= STALE_NO_BUTTON_RECOVERY_MS) {
-          if (s.deferredStop && s.deferredStop.turnEpoch === s.turnEpoch) {
-            finishedTurnEpoch = s.deferredStop.turnEpoch;
-            shouldPredict = Boolean(s.deferredStop.isNormal && this.isKnownFrontendSession(cid));
-          }
+      if (s.pendingStop) {
+        if (s.stopButtonMissingSinceMs === 0) {
+          s.stopButtonMissingSinceMs = now;
+        }
+        const quietEnough = !hasLiveEvidence && now - s.stopButtonMissingSinceMs >= STOP_CONFIRM_DEBOUNCE_MS;
+        const confirmedPastWindow = !hasLiveEvidence && now >= s.pendingStop.confirmAfterMs;
+        if (quietEnough || confirmedPastWindow) {
+          const ps = s.pendingStop;
+          finishedTurnEpoch = ps.turnEpoch || s.turnEpoch;
+          shouldPredict = Boolean(ps.isNormal && this.isKnownFrontendSession(cid));
+          this._finishTurn(s, now);
+        }
+      } else if (hasLiveEvidence) {
+        s.stopButtonMissingSinceMs = 0;
+      } else {
+        if (s.stopButtonMissingSinceMs === 0) {
+          s.stopButtonMissingSinceMs = now;
+        }
+        const noRecentActivity =
+          now - s.stopButtonMissingSinceMs >= NO_HOOK_IDLE_RECOVERY_MS &&
+          now - Math.max(s.lastHookAtMs, s.lastDomGrowthAtMs, s.lastStreamAtMs, s.lastTranscriptMtimeMs) >= NO_HOOK_IDLE_RECOVERY_MS;
+        if (noRecentActivity) {
           this._finishTurn(s, now);
         }
       }

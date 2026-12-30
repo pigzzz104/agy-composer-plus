@@ -1,35 +1,58 @@
-export const BUNDLE_VERSION = '1.2.0';
+export const BUNDLE_VERSION = '1.3.0';
 
 const PAGE_CSS = `
-[data-agy-cp="progress-bar"],
+[data-agy-cp="progress-bar"] {
+  position: fixed;
+  z-index: 2147482000;
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 14px;
+  border-radius: 16px;
+  font-size: 12px;
+  line-height: 1.38;
+  color: var(--foreground, #111827);
+  background-color: color-mix(in oklab, var(--glass, var(--card, #fcfcfd)) var(--gwt-bubble-opacity-pct, 36%), transparent);
+  background-image: var(--gwt-lg-sheen-soft, var(--gwt-lg-sheen, none));
+  border: 1px solid var(--gwt-lg-border, var(--glass-border, color-mix(in oklab, var(--border, rgba(148, 163, 184, 0.25)) 85%, transparent)));
+  backdrop-filter: var(--gwt-lg-sticky-backdrop, blur(14px) saturate(1.18));
+  -webkit-backdrop-filter: var(--gwt-lg-sticky-backdrop, blur(14px) saturate(1.18));
+  box-shadow: var(--gwt-lg-card-shadow, 0 4px 16px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.36));
+  box-sizing: border-box;
+  pointer-events: auto;
+  transition: border-color 180ms ease, color 180ms ease;
+}
 [data-agy-cp="action-banner"] {
+  position: fixed;
+  z-index: 2147482100;
   display: none;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding: 7px 14px;
-  margin-bottom: 8px;
-  border-radius: 14px;
+  border-radius: 16px;
   font-size: 12px;
   line-height: 1.4;
   color: var(--foreground, #111827);
-  background-color: color-mix(in oklab, var(--glass, var(--card, #fcfcfd)) clamp(62%, calc(var(--gwt-bubble-opacity-pct, 56%) + 14%), 86%), transparent);
+  background-color: color-mix(in oklab, var(--glass, var(--card, #fcfcfd)) clamp(56%, calc(var(--gwt-bubble-opacity-pct, 40%) + 18%), 82%), transparent);
   background-image: var(--gwt-lg-sheen-soft, var(--gwt-lg-sheen, none));
-  border: 1px solid var(--gwt-lg-border, var(--glass-border, color-mix(in oklab, var(--border, rgba(148, 163, 184, 0.25)) 90%, transparent)));
-  backdrop-filter: var(--gwt-lg-sticky-backdrop, blur(14px) saturate(1.2));
-  -webkit-backdrop-filter: var(--gwt-lg-sticky-backdrop, blur(14px) saturate(1.2));
-  box-shadow: var(--gwt-lg-card-shadow, 0 4px 16px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.32));
+  border: 1px solid var(--gwt-lg-border, var(--glass-border, var(--border, rgba(148, 163, 184, 0.25))));
+  backdrop-filter: var(--gwt-lg-panel-backdrop, blur(18px) saturate(1.25));
+  -webkit-backdrop-filter: var(--gwt-lg-panel-backdrop, blur(18px) saturate(1.25));
+  box-shadow: var(--gwt-lg-popover-shadow, 0 8px 24px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.36));
   box-sizing: border-box;
-  width: 100%;
-  transition: opacity 160ms ease, border-color 180ms ease, background-color 180ms ease;
+  pointer-events: auto;
 }
 [data-agy-cp="progress-bar"][data-visible="1"],
 [data-agy-cp="action-banner"][data-visible="1"] {
   display: flex;
 }
 [data-agy-cp="progress-bar"][data-stale="1"] {
-  border-color: color-mix(in oklab, #f59e0b 55%, var(--border, transparent));
-  background-color: color-mix(in oklab, #f59e0b 12%, color-mix(in oklab, var(--glass, var(--card, #fcfcfd)) 78%, transparent));
+  border-color: color-mix(in oklab, #f59e0b 52%, var(--gwt-lg-border, rgba(245, 158, 11, 0.35)));
+}
+[data-agy-cp="progress-bar"][data-stale="1"] .agy-cp-stage {
+  color: color-mix(in oklab, #d97706 78%, var(--foreground, #111827));
 }
 .agy-cp-prog-left {
   display: flex;
@@ -39,24 +62,24 @@ const PAGE_CSS = `
   flex: 1;
 }
 .agy-cp-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 999px;
   background: var(--primary, var(--accent, #4f46e5));
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--primary, var(--accent, #4f46e5)) 20%, transparent);
+  box-shadow: 0 0 0 2.5px color-mix(in oklab, var(--primary, var(--accent, #4f46e5)) 18%, transparent);
   flex: 0 0 auto;
   animation: agy-cp-pulse 1.5s ease-in-out infinite;
 }
 [data-agy-cp="progress-bar"][data-stale="1"] .agy-cp-dot {
   background: #f59e0b;
-  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.22);
+  box-shadow: 0 0 0 2.5px rgba(245, 158, 11, 0.22);
   animation: none;
 }
 .agy-cp-track {
-  width: 76px;
-  height: 5px;
+  width: 64px;
+  height: 4px;
   border-radius: 999px;
-  background: color-mix(in oklab, var(--foreground, #64748b) 12%, transparent);
+  background: color-mix(in oklab, var(--foreground, #64748b) 11%, transparent);
   overflow: hidden;
   flex: 0 0 auto;
   position: relative;
@@ -64,21 +87,23 @@ const PAGE_CSS = `
 .agy-cp-fill {
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, var(--primary, #4f46e5), color-mix(in oklab, var(--primary, #6366f1) 68%, #ffffff));
-  transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  background: linear-gradient(90deg, var(--primary, #4f46e5), color-mix(in oklab, var(--primary, #6366f1) 62%, #ffffff));
+  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .agy-cp-fill.indeterminate {
-  width: 42%;
+  width: 40%;
   position: absolute;
-  left: -42%;
-  animation: agy-cp-slide 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  left: -40%;
+  animation: agy-cp-slide 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 [data-agy-cp="progress-bar"][data-stale="1"] .agy-cp-fill {
   background: linear-gradient(90deg, #f59e0b, #fbbf24);
   animation: none;
-  width: 100%;
+  opacity: 0.72;
+}
+[data-agy-cp="progress-bar"][data-stale="1"] .agy-cp-fill.indeterminate {
   left: 0;
-  opacity: 0.65;
+  width: 28%;
 }
 .agy-cp-pct-pill {
   display: inline-flex;
@@ -469,6 +494,7 @@ export function buildInjectionExpression({
     let lastContentCharCount = -1;
     let lastObservedConversationId = '';
     let lastTabAcceptAt = 0;
+    let isWritingEditor = false;
     let polishBusy = false;
     let handoffBusy = false;
     let exportBusy = false;
@@ -636,26 +662,39 @@ export function buildInjectionExpression({
       }
     }
 
-    function replaceEditorTextSafely(editor, targetText) {
-      if (!editor) return { ok: false, restored: false };
+    function waitEditorCommit(ms = 45) {
+      return new Promise((resolve) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            setTimeout(resolve, ms);
+          });
+        });
+      });
+    }
+
+    async function replaceEditorTextSafely(editor, targetText) {
+      if (!editor || isWritingEditor) return { ok: false, restored: false };
       const normalizedTarget = String(targetText || '').replace(/\\r\\n/g, '\\n').trim();
       const beforeText = getEditorPlainText(editor);
+      isWritingEditor = true;
 
-      const attemptWrite = (text) => {
-        editor.focus();
-        selectAllInEditor(editor);
-        let applied = false;
-        try {
-          document.execCommand('insertText', false, text);
-          applied = getEditorPlainText(editor) === text;
-        } catch {
-          applied = false;
-        }
-
-        if (!applied && getEditorPlainText(editor) === beforeText) {
+      try {
+        const tryInsertText = async (text) => {
+          editor.focus();
+          selectAllInEditor(editor);
           try {
-            editor.focus();
-            selectAllInEditor(editor);
+            document.execCommand('insertText', false, text);
+          } catch {
+            // 忽略命令异常，等待状态核验
+          }
+          await waitEditorCommit(45);
+          return getEditorPlainText(editor) === text;
+        };
+
+        const tryPasteFallback = async (text) => {
+          editor.focus();
+          selectAllInEditor(editor);
+          try {
             const dt = new DataTransfer();
             dt.setData('text/plain', text);
             const pasteEv = new ClipboardEvent('paste', {
@@ -664,27 +703,33 @@ export function buildInjectionExpression({
               cancelable: true,
             });
             editor.dispatchEvent(pasteEv);
-            applied = true;
           } catch {
-            applied = false;
+            return false;
           }
+          await waitEditorCommit(60);
+          return getEditorPlainText(editor) === text;
+        };
+
+        let ok = await tryInsertText(normalizedTarget);
+        if (!ok && getEditorPlainText(editor) === beforeText) {
+          ok = await tryPasteFallback(normalizedTarget);
         }
-        return applied;
-      };
 
-      const ok = attemptWrite(normalizedTarget);
-      if (ok) {
+        if (ok) {
+          placeCaretAtEnd(editor);
+          return { ok: true, restored: false };
+        }
+
+        const currentAfter = getEditorPlainText(editor);
+        let restored = currentAfter === beforeText;
+        if (!restored && beforeText) {
+          restored = await tryInsertText(beforeText);
+        }
         placeCaretAtEnd(editor);
-        return { ok: true, restored: false };
+        return { ok: false, restored };
+      } finally {
+        isWritingEditor = false;
       }
-
-      const currentAfter = getEditorPlainText(editor);
-      let restored = currentAfter === beforeText;
-      if (!restored && beforeText) {
-        restored = attemptWrite(beforeText);
-      }
-      placeCaretAtEnd(editor);
-      return { ok: false, restored };
     }
 
     function computeFilteredConversationCharCount() {
@@ -712,9 +757,16 @@ export function buildInjectionExpression({
       let stepsTotal = 0;
       let activeStepTitle = '';
 
-      const planItemsAll = Array.from(document.querySelectorAll('li[data-testid="step-plan-item"]')).filter(
+      const userBubbles = Array.from(document.querySelectorAll('button[aria-label="撤销到此处"], button[aria-label="Undo to here"]')).filter(
         (el) => !el.closest('[data-agy-cp]')
       );
+      const lastUserAnchor = userBubbles.length > 0 ? userBubbles[userBubbles.length - 1] : null;
+
+      const planItemsAll = Array.from(document.querySelectorAll('li[data-testid="step-plan-item"]')).filter((el) => {
+        if (el.closest('[data-agy-cp]')) return false;
+        if (!lastUserAnchor) return true;
+        return Boolean(lastUserAnchor.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+      });
       if (planItemsAll.length > 0) {
         const lastItem = planItemsAll[planItemsAll.length - 1];
         const latestList = lastItem.closest('ol, ul') || lastItem.parentElement;
@@ -797,6 +849,27 @@ export function buildInjectionExpression({
       };
     }
 
+    function positionFloatingBars() {
+      const composer = document.querySelector('.surface-composer');
+      if (!composer) return;
+      const rect = composer.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      let cursorBottom = window.innerHeight - rect.top + 8;
+
+      if (activeActionBanner && activeActionBanner.getAttribute('data-visible') === '1') {
+        activeActionBanner.style.left = Math.round(rect.left) + 'px';
+        activeActionBanner.style.width = Math.round(rect.width) + 'px';
+        activeActionBanner.style.bottom = Math.round(cursorBottom) + 'px';
+        const bh = activeActionBanner.getBoundingClientRect().height || 36;
+        cursorBottom += bh + 6;
+      }
+      if (activeProgressBar && activeProgressBar.getAttribute('data-visible') === '1') {
+        activeProgressBar.style.left = Math.round(rect.left) + 'px';
+        activeProgressBar.style.width = Math.round(rect.width) + 'px';
+        activeProgressBar.style.bottom = Math.round(cursorBottom) + 'px';
+      }
+    }
+
     function showBanner(text, actions = [], autoHideMs = 0) {
       if (!activeActionBanner) return;
       if (pendingBannerTimer) {
@@ -831,6 +904,7 @@ export function buildInjectionExpression({
       actWrap.appendChild(closeBtn);
       activeActionBanner.appendChild(actWrap);
       activeActionBanner.setAttribute('data-visible', '1');
+      positionFloatingBars();
 
       if (autoHideMs > 0) {
         pendingBannerTimer = setTimeout(() => hideBanner(), autoHideMs);
@@ -846,6 +920,7 @@ export function buildInjectionExpression({
         activeActionBanner.setAttribute('data-visible', '0');
         activeActionBanner.textContent = '';
       }
+      positionFloatingBars();
     }
 
     function syncGhostPosition(editor) {
@@ -906,8 +981,7 @@ export function buildInjectionExpression({
       if (!activeProgressBar) return;
       const visible =
         Boolean(config?.features?.progressBar) &&
-        latestState?.phase === 'running' &&
-        consecutiveFailures < 3;
+        latestState?.phase === 'running';
 
       if (!visible) {
         if (lastProgressKey !== 'hidden') {
@@ -918,20 +992,24 @@ export function buildInjectionExpression({
         return;
       }
 
+      const disconnected = consecutiveFailures >= 3;
       const hasSteps = Number(latestState.stepsTotal) > 0 && Number.isFinite(latestState.percent);
       const pctBadgeText = hasSteps
         ? ('步骤 ' + latestState.stepsDone + '/' + latestState.stepsTotal + ' ' + latestState.percent + '%')
         : '';
-      const stageText = latestState.isStale
-        ? ('已静默 ' + latestState.silentSec + 's，可能卡住或等待远端响应')
-        : (latestState.stageLabel || latestState.activeStepTitle || '模型处理中');
-      const rateText = latestState.isStale
+      const stageText = disconnected
+        ? '状态同步重连中...'
+        : (latestState.isStale
+            ? ('已静默 ' + latestState.silentSec + 's，可能卡住或等待远端响应')
+            : (latestState.stageLabel || latestState.activeStepTitle || '思考中'));
+      const rateText = (disconnected || latestState.isStale)
         ? ''
         : (latestState.liveRateText || (latestState.streamActive ? '接收中' : ''));
       const elapsedText = (latestState.isStale ? '总耗时 ' : '耗时 ') + latestState.elapsedSec + 's';
       const fillWidth = hasSteps ? (Math.max(5, Math.min(100, latestState.percent)) + '%') : '';
 
       const key = [
+        disconnected ? '1' : '0',
         latestState.isStale ? '1' : '0',
         hasSteps ? '1' : '0',
         fillWidth,
@@ -940,11 +1018,14 @@ export function buildInjectionExpression({
         rateText,
         elapsedText,
       ].join('|');
-      if (lastProgressKey === key) return;
+      if (lastProgressKey === key && activeProgressBar.getAttribute('data-visible') === '1') {
+        positionFloatingBars();
+        return;
+      }
       lastProgressKey = key;
 
       activeProgressBar.setAttribute('data-visible', '1');
-      if (latestState.isStale) {
+      if (latestState.isStale || disconnected) {
         activeProgressBar.setAttribute('data-stale', '1');
       } else {
         activeProgressBar.removeAttribute('data-stale');
@@ -1002,6 +1083,7 @@ export function buildInjectionExpression({
       }
       const elapsedEl = activeProgressBar.querySelector('.agy-cp-elapsed');
       if (elapsedEl && elapsedEl.textContent !== elapsedText) elapsedEl.textContent = elapsedText;
+      positionFloatingBars();
     }
 
     async function copyTextVerified(text) {
@@ -1069,7 +1151,7 @@ export function buildInjectionExpression({
             },
             {
               label: '仍以纯文本替换',
-              onClick: () => {
+              onClick: async () => {
                 const curRoute = parseRoute();
                 const curDraft = getEditorPlainText(activeEditor);
                 const curStruct = hasStructuredDraftNodes(activeEditor);
@@ -1089,7 +1171,7 @@ export function buildInjectionExpression({
                   ], 7000);
                   return;
                 }
-                const wr = replaceEditorTextSafely(activeEditor, polished);
+                const wr = await replaceEditorTextSafely(activeEditor, polished);
                 if (wr.ok) {
                   undoSnapshot = {
                     originalText: draft,
@@ -1116,7 +1198,7 @@ export function buildInjectionExpression({
           return;
         }
 
-        const writeRes = replaceEditorTextSafely(activeEditor, polished);
+        const writeRes = await replaceEditorTextSafely(activeEditor, polished);
         if (writeRes.ok) {
           undoSnapshot = {
             originalText: draft,
@@ -1149,7 +1231,7 @@ export function buildInjectionExpression({
       showBanner('草稿已润色', [
         {
           label: '撤销还原',
-          onClick: () => {
+          onClick: async () => {
             if (!undoSnapshot || !activeEditor) return;
             const curRoute = parseRoute();
             const curHash = hashString(getEditorPlainText(activeEditor));
@@ -1172,14 +1254,14 @@ export function buildInjectionExpression({
               ], 7000);
               return;
             }
-            const res = replaceEditorTextSafely(activeEditor, undoSnapshot.originalText);
+            const res = await replaceEditorTextSafely(activeEditor, undoSnapshot.originalText);
             undoSnapshot = null;
             showBanner(res.ok ? '已还原原草稿' : '还原失败', [], 2200);
           },
         },
         {
           label: '重试',
-          onClick: () => {
+          onClick: async () => {
             if (!undoSnapshot || !activeEditor) return;
             const curRoute = parseRoute();
             const curHash = hashString(getEditorPlainText(activeEditor));
@@ -1193,7 +1275,7 @@ export function buildInjectionExpression({
               showBanner('草稿或附件已手动修改，请直接点击润色按钮重新润色当前内容', [], 3500);
               return;
             }
-            replaceEditorTextSafely(activeEditor, undoSnapshot.originalText);
+            await replaceEditorTextSafely(activeEditor, undoSnapshot.originalText);
             undoSnapshot = null;
             void handlePolishTrigger();
           },
@@ -1364,7 +1446,7 @@ export function buildInjectionExpression({
           showBanner('当前输入框已有内容，确认覆盖还是复制到剪贴板？', [
             {
               label: '确认覆盖',
-              onClick: () => {
+              onClick: async () => {
                 const nowRoute = parseRoute();
                 const nowText = getEditorPlainText(activeEditor);
                 const nowStruct = hasStructuredDraftNodes(activeEditor);
@@ -1377,7 +1459,7 @@ export function buildInjectionExpression({
                   showBanner('页面或草稿已变化，已取消覆盖', [], 3500);
                   return;
                 }
-                const wr = replaceEditorTextSafely(activeEditor, text);
+                const wr = await replaceEditorTextSafely(activeEditor, text);
                 showBanner(wr.ok ? '已覆盖填入上次交接稿' : '自动填入未生效', [], 3500);
               },
             },
@@ -1391,7 +1473,7 @@ export function buildInjectionExpression({
           ], 10000);
           return;
         }
-        const wr = replaceEditorTextSafely(activeEditor, text);
+        const wr = await replaceEditorTextSafely(activeEditor, text);
         if (wr.ok) {
           showBanner('已填入上次交接稿，请确认或补充后发送', [], 3500);
         } else {
@@ -1439,7 +1521,7 @@ export function buildInjectionExpression({
           showBanner('检测到页面或输入已变化，已取消自动填入，可在菜单手动粘贴交接稿', [], 5000);
           return;
         }
-        const wr = replaceEditorTextSafely(activeEditor, claimRes.text);
+        const wr = await replaceEditorTextSafely(activeEditor, claimRes.text);
         await apiFetch('/api/handoff/consume', {
           method: 'POST',
           body: { handoffId: pending.handoffId, targetId: BOOT.targetId, ok: wr.ok },
@@ -1584,6 +1666,7 @@ export function buildInjectionExpression({
 
       if (activeEditor !== editor) {
         activeEditor = editor;
+        lastGhostKey = '';
         const editorHost = editor.parentElement;
         if (editorHost && !editorHost.querySelector('.agy-cp-ghost')) {
           const ghost = document.createElement('div');
@@ -1596,22 +1679,27 @@ export function buildInjectionExpression({
         }
       }
 
-      if (outer.parentElement && !outer.parentElement.querySelector('[data-agy-cp="progress-bar"]')) {
-        const bar = document.createElement('div');
-        bar.setAttribute('data-agy-cp', 'progress-bar');
-        outer.parentElement.insertBefore(bar, outer);
+      if (!activeProgressBar || !document.body.contains(activeProgressBar)) {
+        let bar = document.body.querySelector('[data-agy-cp="progress-bar"]');
+        if (!bar) {
+          bar = document.createElement('div');
+          bar.setAttribute('data-agy-cp', 'progress-bar');
+          bar.setAttribute('data-visible', '0');
+          document.body.appendChild(bar);
+        }
         activeProgressBar = bar;
-      } else {
-        activeProgressBar = outer.parentElement?.querySelector('[data-agy-cp="progress-bar"]') || activeProgressBar;
+        lastProgressKey = '';
       }
 
-      if (outer.parentElement && !outer.parentElement.querySelector('[data-agy-cp="action-banner"]')) {
-        const banner = document.createElement('div');
-        banner.setAttribute('data-agy-cp', 'action-banner');
-        outer.parentElement.insertBefore(banner, outer);
+      if (!activeActionBanner || !document.body.contains(activeActionBanner)) {
+        let banner = document.body.querySelector('[data-agy-cp="action-banner"]');
+        if (!banner) {
+          banner = document.createElement('div');
+          banner.setAttribute('data-agy-cp', 'action-banner');
+          banner.setAttribute('data-visible', '0');
+          document.body.appendChild(banner);
+        }
         activeActionBanner = banner;
-      } else {
-        activeActionBanner = outer.parentElement?.querySelector('[data-agy-cp="action-banner"]') || activeActionBanner;
       }
 
       const modelBtn = findModelButton(card);
@@ -1718,19 +1806,24 @@ export function buildInjectionExpression({
       }
 
       if (ev.key === 'Tab' && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
-        if (Date.now() - lastTabAcceptAt < 250) return;
+        if (isWritingEditor || Date.now() - lastTabAcceptAt < 250) return;
         if (isComposing || isPopupMenuVisible(activeEditor)) return;
         if (getEditorPlainText(activeEditor) !== '' || hasStructuredDraftNodes(activeEditor)) return;
         const route = parseRoute();
         if (!route.conversationId || latestState?.conversationId !== route.conversationId) return;
         const predText = latestState?.prediction?.text || '';
+        const predEpoch = latestState?.prediction?.turnEpoch || 0;
         if (!predText) return;
         lastTabAcceptAt = Date.now();
         ev.preventDefault();
         ev.stopPropagation();
-        dismissedPredictionKey = route.conversationId + ':' + (latestState?.prediction?.turnEpoch || 0) + ':' + predText;
-        replaceEditorTextSafely(activeEditor, predText);
-        updateGhostDisplay();
+        const targetEditor = activeEditor;
+        void replaceEditorTextSafely(targetEditor, predText).then((wr) => {
+          if (wr.ok) {
+            dismissedPredictionKey = route.conversationId + ':' + predEpoch + ':' + predText;
+          }
+          updateGhostDisplay();
+        });
       }
     };
 
@@ -1768,6 +1861,7 @@ export function buildInjectionExpression({
       if (activeMenu && activeMenu.getAttribute('data-open') === '1') {
         positionPortalMenu();
       }
+      positionFloatingBars();
     };
 
     document.addEventListener('keydown', onKeyDown, true);
@@ -1816,10 +1910,14 @@ export function buildInjectionExpression({
         hideBanner();
         updateAllViews();
       }
-      const stopBtn =
-        document.querySelector('button[data-testid="input-cancel-button"]') ||
-        document.querySelector('button.agy-stop-button');
-      const stopButtonPresent = Boolean(stopBtn && stopBtn.getBoundingClientRect().width > 0);
+      const composerCard = findComposerCard(activeEditor) || document.querySelector('.surface-composer-card') || document;
+      const stopBtns = Array.from(
+        composerCard.querySelectorAll('button[data-testid="input-cancel-button"], button.agy-stop-button')
+      );
+      const stopButtonPresent = stopBtns.some((btn) => {
+        const r = btn.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
       const {
         stepsDone,
         stepsTotal,
