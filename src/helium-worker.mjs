@@ -639,6 +639,10 @@ export class HeliumInferenceManager {
     });
   }
 
+  predictOneShot(promptText, { timeoutMs = PREDICT_TIMEOUT_MS } = {}) {
+    return this.runIsolatedOneShot(promptText, { task: 'predict', timeoutMs, rewarm: true });
+  }
+
   polishDraft(promptText) {
     return this.runIsolatedOneShot(promptText, { task: 'polish', timeoutMs: POLISH_TIMEOUT_MS });
   }

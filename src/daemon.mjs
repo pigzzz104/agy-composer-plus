@@ -13,7 +13,7 @@ import { resolveLeaseFilePath, resolveLeaseLockPath, resolveTakeoverLockPath, RU
 import { atomicWriteFileSync, ensureDirSync, isPidAlive, withFileLockSync } from './platform-helpers.mjs';
 import { buildPredictPrompt, sanitizePredictionOutput } from './prompt-templates.mjs';
 import { StateTracker } from './state-tracker.mjs';
-import { buildContextSlice, buildConversationTurns, readTranscriptRecords } from './transcript-parser.mjs';
+import { buildConversationTurns, buildPredictContextSlice, readTranscriptRecords } from './transcript-parser.mjs';
 
 export const STANDBY_EXIT_CODE = 75;
 const LEASE_TTL_MS = 25_000;
@@ -214,12 +214,23 @@ export async function startDaemon() {
       try {
         const transcriptPath = stateTracker.getTranscriptPathFor(cid);
         if (!transcriptPath) return;
-        const snap = await readTranscriptRecords(transcriptPath);
-        if (!snap.ok) return;
-        const turns = buildConversationTurns(snap.records);
-        const slice = buildContextSlice(turns, { maxTurns: 2, maxChars: 1800 });
+        let turns = [];
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const snap = await readTranscriptRecords(transcriptPath);
+          if (!snap.ok) return;
+          turns = buildConversationTurns(snap.records);
+          const lastTurn = turns[turns.length - 1];
+          const waitingFlush =
+            lastTurn &&
+            lastTurn.user &&
+            !/^\/[a-z0-9_-]+(?:\s.*)?$/i.test(lastTurn.user.trim()) &&
+            !String(lastTurn.finalAssistant || lastTurn.assistant || '').trim();
+          if (!waitingFlush || attempt === 2) break;
+          await new Promise((r) => setTimeout(r, 350));
+        }
+        const slice = buildPredictContextSlice(turns, { maxChars: 2400 });
         if (!slice) return;
-        const res = await helium.predictForConversation(cid, buildPredictPrompt(slice));
+        const res = await helium.predictOneShot(buildPredictPrompt(slice));
         const cleaned = sanitizePredictionOutput(res.text);
         if (cleaned) {
           stateTracker.setPrediction(cid, { turnEpoch, text: cleaned });
@@ -255,9 +266,9 @@ export async function startDaemon() {
       void shutdownFn({ disposePages: false, exitCode: 0 });
     },
     onTriggerPredict: triggerPredict,
-    onPrewarmPredict: (cid) => {
+    onPrewarmPredict: () => {
       if (!shuttingDown && config.features.ghostPredict) {
-        helium.prewarmForConversation(cid);
+        helium.prewarmOneShotStandby();
       }
     },
   });
@@ -398,7 +409,7 @@ export async function startDaemon() {
   }
 
   void helium.drainCleanQueue();
-  if (config.features.draftPolish || config.features.exportHandoff) {
+  if (config.features.ghostPredict || config.features.draftPolish || config.features.exportHandoff) {
     helium.prewarmOneShotStandby();
   }
   await syncTargets();

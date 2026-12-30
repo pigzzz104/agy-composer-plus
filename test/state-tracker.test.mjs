@@ -217,3 +217,61 @@ test('四段子状态拆解：思考停滞进入后台生成工具参数、工�
   assert.equal(snap.subStage, 'responding');
   assert.equal(snap.stageLabel, '正在输出回复');
 });
+
+test('思考态与无关页面字符增长期间绝不误显示正在输出回复', () => {
+  let now = 80_000;
+  const tracker = new StateTracker({ nowFn: () => now, findTranscriptFn: () => '' });
+  const cid = '33333333-4444-5555-6666-777777777777';
+
+  tracker.bindTargetConversation('t1', cid);
+  tracker.recordHookEvent({ conversationId: cid, hookEventName: 'PreInvocation' });
+
+  tracker.recordFrontendHeartbeat({
+    targetId: 't1',
+    conversationId: cid,
+    stopButtonPresent: true,
+    thinkingActive: false,
+    responseCharCount: 40,
+    contentCharCount: 200,
+    contentGrew: true,
+  });
+  now += 500;
+  tracker.recordFrontendHeartbeat({
+    targetId: 't1',
+    conversationId: cid,
+    stopButtonPresent: true,
+    thinkingActive: false,
+    responseCharCount: 120,
+    contentCharCount: 280,
+    contentGrew: true,
+  });
+  assert.equal(tracker.getSnapshot(cid).stageLabel, '正在输出回复');
+
+  now += 500;
+  tracker.recordFrontendHeartbeat({
+    targetId: 't1',
+    conversationId: cid,
+    stopButtonPresent: true,
+    thinkingActive: true,
+    thinkingExpanded: false,
+    responseCharCount: 120,
+    contentCharCount: 340,
+    contentGrew: true,
+  });
+  let snap = tracker.getSnapshot(cid);
+  assert.equal(snap.subStage, 'thinking');
+  assert.notEqual(snap.stageLabel, '正在输出回复');
+
+  now += 600;
+  tracker.recordFrontendHeartbeat({
+    targetId: 't1',
+    conversationId: cid,
+    stopButtonPresent: true,
+    thinkingActive: false,
+    responseCharCount: 120,
+    contentCharCount: 410,
+    contentGrew: true,
+  });
+  snap = tracker.getSnapshot(cid);
+  assert.notEqual(snap.stageLabel, '正在输出回复');
+});

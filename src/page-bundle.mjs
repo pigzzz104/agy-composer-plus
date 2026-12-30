@@ -1,4 +1,4 @@
-export const BUNDLE_VERSION = '1.4.0';
+export const BUNDLE_VERSION = '1.4.1';
 
 const PAGE_CSS = `
 [data-agy-cp="progress-bar"] {
@@ -771,10 +771,11 @@ export function buildInjectionExpression({
         const parent = node.parentElement;
         if (!parent) continue;
         if (parent.closest('[data-agy-cp]')) continue;
+        if (parent.closest('button[data-testid="thinking-collapsible-trigger"]')) continue;
         if (composer && composer.contains(parent)) continue;
         const txt = String(node.nodeValue || '').trim();
         if (!txt) continue;
-        if (/^(?:思考了|thought for|running|已耗时)\\s*\\d+/i.test(txt)) continue;
+        if (/^(?:正在思考|思考了|思考中|thinking|thought for|running|已耗时)\\b/i.test(txt)) continue;
         totalChars += txt.length;
       }
       return totalChars;
@@ -865,7 +866,8 @@ export function buildInjectionExpression({
       let thinkingCharCount = 0;
       for (const trig of thinkTriggers) {
         const label = String(trig.innerText || '').trim();
-        const isActive = /正在思考|thinking/i.test(label);
+        const isFinished = /思考了|thought for/i.test(label);
+        const isActive = !isFinished && /正在思考|思考中|thinking/i.test(label);
         if (isActive) {
           thinkingActive = true;
           if (trig.getAttribute('aria-expanded') === 'true') {
@@ -881,7 +883,7 @@ export function buildInjectionExpression({
 
       let responseCharCount = 0;
       const plannerTexts = Array.from(document.querySelectorAll('[data-testid="planner-response-text"]')).filter(
-        (el) => !el.closest('[data-agy-cp]') && isAfterAnchor(el, lastUserAnchor)
+        (el) => !el.closest('[data-agy-cp]') && !el.closest('[data-testid*="thinking"]') && isAfterAnchor(el, lastUserAnchor)
       );
       for (const pt of plannerTexts) {
         responseCharCount += String(pt.innerText || '').trim().length;

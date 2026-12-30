@@ -6,6 +6,7 @@ import test from 'node:test';
 import {
   buildContextSlice,
   buildConversationTurns,
+  buildPredictContextSlice,
   extractCleanUserText,
   formatCleanMarkdown,
   formatHandoffMessage,
@@ -67,4 +68,27 @@ test('解析 JSONL 并跳过损坏末行时记录 skippedLines 且不标记为�
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('预测上下文切片优先完整保留最新一轮结论，不被上一轮长文或末尾斜杠命令冲掉', () => {
+  const longPrev = '上一轮详细修复说明。'.repeat(160);
+  const turns = buildConversationTurns([
+    { source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>\n上一轮需求\n</USER_REQUEST>' },
+    { source: 'MODEL', type: 'PLANNER_RESPONSE', content: longPrev },
+    { source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>\n检查进度条层级与捕获状态\n</USER_REQUEST>' },
+    { source: 'MODEL', type: 'PLANNER_RESPONSE', content: '正在执行实测与提交准备。' },
+    {
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      content: `两个问题均已修复并提交 Git checkpoint 7641b10。${'细节说明。'.repeat(120)}验证通过，请观察图片查看器遮挡是否已解除。`,
+    },
+    { source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>\n/compact\n</USER_REQUEST>' },
+  ]);
+
+  const predictSlice = buildPredictContextSlice(turns, { maxChars: 2400 });
+  assert.match(predictSlice, /检查进度条层级与捕获状态/);
+  assert.match(predictSlice, /已修复并提交 Git checkpoint 7641b10/);
+  assert.match(predictSlice, /观察图片查看器遮挡是否已解除/);
+  assert.doesNotMatch(predictSlice, /正在执行实测与提交准备/);
+  assert.doesNotMatch(predictSlice, /\/compact/);
 });

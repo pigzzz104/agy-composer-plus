@@ -120,6 +120,7 @@ export function buildConversationTurns(records) {
         createdAt: current.createdAt || '',
         user: current.user,
         assistant: current.assistantParts.join('\n\n').trim(),
+        finalAssistant: current.assistantParts.length > 0 ? current.assistantParts[current.assistantParts.length - 1] : '',
         tools: [...current.tools],
       });
     }
@@ -223,25 +224,100 @@ export function formatCleanMarkdown({
   return `${lines.join('\n').trim()}\n`;
 }
 
-function truncateMiddle(text, maxChars) {
+function truncateMiddle(text, maxChars, headRatio = 0.6) {
   const s = String(text || '').trim();
   if (s.length <= maxChars) return s;
-  const head = Math.floor(maxChars * 0.65);
+  const head = Math.max(80, Math.floor(maxChars * headRatio));
   const tail = Math.max(80, maxChars - head - 24);
   return `${s.slice(0, head)}\n...[已截断]...\n${s.slice(-tail)}`;
 }
 
+function isControlCommandTurn(turn) {
+  if (!turn) return true;
+  const user = String(turn.user || '').trim();
+  const asst = String(turn.assistant || '').trim();
+  return !asst && /^\/[a-z0-9_-]+(?:\s.*)?$/i.test(user);
+}
+
 export function buildContextSlice(turns, { maxTurns = 3, maxChars = 3500 } = {}) {
   if (!Array.isArray(turns) || turns.length === 0) return '';
-  const selected = turns.slice(-Math.max(1, maxTurns));
-  const parts = [];
-  for (const turn of selected) {
-    const chunk = [];
-    if (turn.user) chunk.push(`用户: ${truncateMiddle(turn.user, 600)}`);
-    if (turn.assistant) chunk.push(`助手: ${truncateMiddle(turn.assistant, 1400)}`);
-    parts.push(chunk.join('\n'));
+  const substantive = turns.filter((t) => !isControlCommandTurn(t) && (t.assistant || t.user));
+  const pool = substantive.length > 0 ? substantive : turns;
+  const selected = pool.slice(-Math.max(1, maxTurns));
+  const latest = selected[selected.length - 1];
+  const earlier = selected.slice(0, -1);
+
+  const latestBudget = earlier.length > 0 ? Math.max(1200, Math.floor(maxChars * 0.72)) : maxChars;
+  const latestUserBudget = Math.min(500, Math.floor(latestBudget * 0.3));
+  const latestAsstBudget = Math.max(400, latestBudget - latestUserBudget - 32);
+
+  const latestChunk = [];
+  if (latest?.user) latestChunk.push(`用户: ${truncateMiddle(latest.user, latestUserBudget)}`);
+  const latestAsstText = latest?.finalAssistant || latest?.assistant || '';
+  if (latestAsstText) latestChunk.push(`助手: ${truncateMiddle(latestAsstText, latestAsstBudget, 0.55)}`);
+  const latestBlock = latestChunk.join('\n');
+
+  if (earlier.length === 0 || maxChars - latestBlock.length < 180) {
+    return latestBlock;
   }
-  return truncateMiddle(parts.join('\n\n---\n\n'), maxChars);
+
+  const perEarlier = Math.floor((maxChars - latestBlock.length - 40) / earlier.length);
+  if (perEarlier < 120) {
+    return latestBlock;
+  }
+
+  const parts = [];
+  for (const turn of earlier) {
+    const uBudget = Math.min(180, Math.floor(perEarlier * 0.38));
+    const aBudget = Math.max(80, perEarlier - uBudget - 24);
+    const chunk = [];
+    if (turn.user) chunk.push(`用户: ${truncateMiddle(turn.user, uBudget)}`);
+    const aText = turn.finalAssistant || turn.assistant || '';
+    if (aText) chunk.push(`助手: ${truncateMiddle(aText, aBudget, 0.55)}`);
+    if (chunk.length > 0) parts.push(chunk.join('\n'));
+  }
+  parts.push(latestBlock);
+  return parts.join('\n\n---\n\n');
+}
+
+export function buildPredictContextSlice(turns, { maxChars = 2400 } = {}) {
+  if (!Array.isArray(turns) || turns.length === 0) return '';
+  const completed = turns.filter((t) => String(t?.finalAssistant || t?.assistant || '').trim().length > 0);
+  if (completed.length === 0) {
+    return buildContextSlice(turns, { maxTurns: 1, maxChars });
+  }
+  const latest = completed[completed.length - 1];
+  const prev = completed.length >= 2 ? completed[completed.length - 2] : null;
+
+  const sections = [];
+  let remaining = maxChars;
+
+  if (prev && maxChars >= 1200) {
+    const prevParts = [];
+    if (prev.user) prevParts.push(`用户: ${truncateMiddle(prev.user, 140)}`);
+    const prevAsst = prev.finalAssistant || prev.assistant || '';
+    if (prevAsst) prevParts.push(`助手结论: ${truncateMiddle(prevAsst, 220, 0.65)}`);
+    if (prevParts.length > 0) {
+      const prevBlock = `【上一轮简述】\n${prevParts.join('\n')}`;
+      sections.push(prevBlock);
+      remaining -= prevBlock.length + 2;
+    }
+  }
+
+  const latestUserBudget = Math.min(480, Math.max(200, Math.floor(remaining * 0.25)));
+  const latestUserBlock = latest.user ? `【最新一轮用户请求】\n${truncateMiddle(latest.user, latestUserBudget)}` : '';
+  if (latestUserBlock) {
+    sections.push(latestUserBlock);
+    remaining -= latestUserBlock.length + 2;
+  }
+
+  const latestAsstRaw = String(latest.finalAssistant || latest.assistant || '').trim();
+  const latestAsstBudget = Math.max(600, remaining - 32);
+  if (latestAsstRaw) {
+    sections.push(`【最新一轮助手最终回复】\n${truncateMiddle(latestAsstRaw, latestAsstBudget, 0.55)}`);
+  }
+
+  return sections.join('\n\n');
 }
 
 export function buildHandoffInputSlice(turns, { maxChars = 18_000 } = {}) {
