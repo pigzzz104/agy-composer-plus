@@ -1,30 +1,35 @@
-export const BUNDLE_VERSION = '1.0.0';
+export const BUNDLE_VERSION = '1.1.1';
 
 const PAGE_CSS = `
-[data-agy-cp="progress-bar"] {
+[data-agy-cp="progress-bar"],
+[data-agy-cp="action-banner"] {
   display: none;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 6px 12px;
-  margin-bottom: 6px;
-  border-radius: 10px;
+  gap: 12px;
+  padding: 7px 14px;
+  margin-bottom: 8px;
+  border-radius: 14px;
   font-size: 12px;
-  line-height: 1.35;
-  color: var(--foreground, #e2e8f0);
-  background: color-mix(in oklab, var(--card, #1a1d2a) 88%, transparent);
-  border: 1px solid color-mix(in oklab, var(--border, #334155) 75%, transparent);
-  backdrop-filter: blur(10px);
+  line-height: 1.4;
+  color: var(--foreground, #111827);
+  background-color: color-mix(in oklab, var(--glass, var(--card, #fcfcfd)) clamp(62%, calc(var(--gwt-bubble-opacity-pct, 56%) + 14%), 86%), transparent);
+  background-image: var(--gwt-lg-sheen-soft, var(--gwt-lg-sheen, none));
+  border: 1px solid var(--gwt-lg-border, var(--glass-border, color-mix(in oklab, var(--border, rgba(148, 163, 184, 0.25)) 90%, transparent)));
+  backdrop-filter: var(--gwt-lg-sticky-backdrop, blur(14px) saturate(1.2));
+  -webkit-backdrop-filter: var(--gwt-lg-sticky-backdrop, blur(14px) saturate(1.2));
+  box-shadow: var(--gwt-lg-card-shadow, 0 4px 16px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.32));
   box-sizing: border-box;
   width: 100%;
+  transition: opacity 160ms ease, border-color 180ms ease, background-color 180ms ease;
 }
-[data-agy-cp="progress-bar"][data-visible="1"] {
+[data-agy-cp="progress-bar"][data-visible="1"],
+[data-agy-cp="action-banner"][data-visible="1"] {
   display: flex;
 }
 [data-agy-cp="progress-bar"][data-stale="1"] {
-  border-color: color-mix(in oklab, #f59e0b 70%, transparent);
-  background: color-mix(in oklab, #f59e0b 14%, var(--card, #1a1d2a));
-  color: color-mix(in oklab, #fbbf24 85%, var(--foreground, #fff));
+  border-color: color-mix(in oklab, #f59e0b 55%, var(--border, transparent));
+  background-color: color-mix(in oklab, #f59e0b 12%, color-mix(in oklab, var(--glass, var(--card, #fcfcfd)) 78%, transparent));
 }
 .agy-cp-prog-left {
   display: flex;
@@ -37,19 +42,21 @@ const PAGE_CSS = `
   width: 7px;
   height: 7px;
   border-radius: 999px;
-  background: #6366f1;
+  background: var(--primary, var(--accent, #4f46e5));
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--primary, var(--accent, #4f46e5)) 20%, transparent);
   flex: 0 0 auto;
-  animation: agy-cp-pulse 1.3s ease-in-out infinite;
+  animation: agy-cp-pulse 1.5s ease-in-out infinite;
 }
 [data-agy-cp="progress-bar"][data-stale="1"] .agy-cp-dot {
   background: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.22);
   animation: none;
 }
 .agy-cp-track {
-  width: 72px;
+  width: 76px;
   height: 5px;
   border-radius: 999px;
-  background: color-mix(in oklab, var(--muted-foreground, #64748b) 28%, transparent);
+  background: color-mix(in oklab, var(--foreground, #64748b) 12%, transparent);
   overflow: hidden;
   flex: 0 0 auto;
   position: relative;
@@ -57,20 +64,43 @@ const PAGE_CSS = `
 .agy-cp-fill {
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, #6366f1, #818cf8);
-  transition: width 220ms ease;
+  background: linear-gradient(90deg, var(--primary, #4f46e5), color-mix(in oklab, var(--primary, #6366f1) 68%, #ffffff));
+  transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .agy-cp-fill.indeterminate {
-  width: 40%;
+  width: 42%;
   position: absolute;
-  left: -40%;
-  animation: agy-cp-slide 1.5s linear infinite;
+  left: -42%;
+  animation: agy-cp-slide 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+[data-agy-cp="progress-bar"][data-stale="1"] .agy-cp-fill {
+  background: linear-gradient(90deg, #f59e0b, #fbbf24);
+  animation: none;
+  width: 100%;
+  left: 0;
+  opacity: 0.65;
+}
+.agy-cp-pct-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--primary, #4f46e5);
+  background: color-mix(in oklab, var(--primary, #4f46e5) 13%, transparent);
+  border: 1px solid color-mix(in oklab, var(--primary, #4f46e5) 22%, transparent);
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 .agy-cp-stage {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 500;
+  color: var(--foreground, inherit);
 }
 .agy-cp-meta {
   display: flex;
@@ -78,8 +108,23 @@ const PAGE_CSS = `
   gap: 8px;
   flex: 0 0 auto;
   font-variant-numeric: tabular-nums;
-  opacity: 0.85;
   white-space: nowrap;
+}
+.agy-cp-rate-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--primary, #4f46e5);
+  background: color-mix(in oklab, var(--primary, #4f46e5) 12%, transparent);
+}
+.agy-cp-elapsed {
+  font-size: 11.5px;
+  color: var(--muted-foreground, currentColor);
+  opacity: 0.86;
 }
 .agy-cp-ghost {
   position: absolute;
@@ -89,7 +134,7 @@ const PAGE_CSS = `
   white-space: pre-wrap;
   word-break: break-word;
   overflow: hidden;
-  color: color-mix(in oklab, var(--muted-foreground, #94a3b8) 72%, transparent);
+  color: color-mix(in oklab, var(--muted-foreground, #64748b) 76%, transparent);
   z-index: 2;
   display: none;
 }
@@ -97,14 +142,17 @@ const PAGE_CSS = `
   display: block;
 }
 .agy-cp-ghost-badge {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
   margin-left: 8px;
-  padding: 0 5px;
-  border-radius: 4px;
-  font-size: 11px;
-  line-height: 1.5;
-  border: 1px solid color-mix(in oklab, var(--border, #475569) 80%, transparent);
-  color: var(--muted-foreground, #94a3b8);
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.6;
+  border: 1px solid color-mix(in oklab, var(--border, rgba(148, 163, 184, 0.35)) 95%, transparent);
+  background: color-mix(in oklab, var(--card, #ffffff) 50%, transparent);
+  color: var(--muted-foreground, #64748b);
   vertical-align: baseline;
 }
 [data-agy-cp-ghost-host="1"] [data-placeholder],
@@ -114,128 +162,221 @@ const PAGE_CSS = `
 [data-agy-cp="toolbar"] {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  margin-left: 4px;
   position: relative;
   flex: 0 0 auto;
+  height: 28px;
 }
-.agy-cp-btn {
+.agy-cp-split {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.agy-cp-split:hover,
+.agy-cp-split[data-menu-open="1"] {
+  background: color-mix(in oklab, var(--secondary, rgba(148, 163, 184, 0.16)) 78%, transparent);
+  border-color: color-mix(in oklab, var(--border, rgba(148, 163, 184, 0.22)) 75%, transparent);
+}
+.agy-cp-split-main,
+.agy-cp-split-drop {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  height: 28px;
-  padding: 0 8px;
-  border-radius: 999px;
+  height: 26px;
   border: none;
   background: transparent;
-  color: var(--secondary-foreground, var(--foreground, #cbd5e1));
-  font-size: 12px;
-  font-weight: 500;
+  color: var(--secondary-foreground, var(--foreground, currentColor));
   cursor: pointer;
-  transition: background-color 140ms ease, opacity 140ms ease;
-  white-space: nowrap;
+  padding: 0;
+  transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease;
 }
-.agy-cp-btn:hover {
-  background: color-mix(in oklab, var(--secondary, #334155) 75%, transparent);
+.agy-cp-split-main {
+  padding: 0 6px 0 8px;
+  border-radius: 999px 0 0 999px;
 }
-.agy-cp-btn:disabled {
-  opacity: 0.45;
+.agy-cp-split-drop {
+  padding: 0 7px 0 5px;
+  border-radius: 0 999px 999px 0;
+}
+.agy-cp-split[data-polish-hidden="1"] .agy-cp-split-drop {
+  padding: 0 8px;
+  border-radius: 999px;
+}
+.agy-cp-split-main:hover,
+.agy-cp-split-drop:hover {
+  background: color-mix(in oklab, var(--foreground, #0f172a) 7%, transparent);
+}
+.agy-cp-split-main:disabled {
+  opacity: 0.55;
   cursor: wait;
 }
-.agy-cp-btn-icon {
-  width: 28px;
-  padding: 0;
+.agy-cp-split-div {
+  width: 1px;
+  height: 12px;
+  background: color-mix(in oklab, var(--foreground, #64748b) 18%, transparent);
+  flex: 0 0 auto;
+  pointer-events: none;
+}
+.agy-cp-chevron {
+  transition: transform 160ms ease;
+}
+.agy-cp-split[data-menu-open="1"] .agy-cp-chevron {
+  transform: rotate(180deg);
+}
+.agy-cp-spin {
+  animation: agy-cp-spin 0.9s linear infinite;
 }
 .agy-cp-menu {
   position: absolute;
   left: 0;
-  bottom: calc(100% + 8px);
-  min-width: 224px;
-  padding: 6px;
-  border-radius: 12px;
-  background: var(--popover, var(--card, #181b26));
-  color: var(--popover-foreground, var(--foreground, #f1f5f9));
-  border: 1px solid color-mix(in oklab, var(--border, #334155) 85%, transparent);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  bottom: calc(100% + 10px);
+  min-width: 248px;
+  padding: 8px;
+  border-radius: 16px;
+  background-color: color-mix(in oklab, var(--glass, var(--popover, var(--card, #fcfcfd))) clamp(74%, calc(var(--gwt-bubble-opacity-pct, 56%) + 22%), 90%), transparent);
+  background-image: var(--gwt-lg-sheen, none);
+  color: var(--popover-foreground, var(--foreground, #111827));
+  border: 1px solid var(--gwt-lg-border, var(--glass-border, var(--border, rgba(148, 163, 184, 0.24))));
+  backdrop-filter: var(--gwt-lg-panel-backdrop, blur(22px) saturate(1.3));
+  -webkit-backdrop-filter: var(--gwt-lg-panel-backdrop, blur(22px) saturate(1.3));
+  box-shadow: var(--gwt-lg-popover-shadow, 0 14px 38px rgba(15, 23, 42, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.36));
   z-index: 9999;
   display: none;
   flex-direction: column;
   gap: 2px;
+  transform-origin: bottom left;
 }
 .agy-cp-menu[data-open="1"] {
   display: flex;
+  animation: agy-cp-pop 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .agy-cp-menu-item {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  gap: 9px;
   width: 100%;
-  padding: 7px 10px;
+  padding: 8px 10px;
   border: none;
-  border-radius: 8px;
+  border-radius: 10px;
   background: transparent;
   color: inherit;
   font-size: 12.5px;
+  font-weight: 500;
   text-align: left;
   cursor: pointer;
+  transition: background-color 120ms ease;
 }
-.agy-cp-menu-item:hover {
-  background: color-mix(in oklab, var(--secondary, #334155) 70%, transparent);
+.agy-cp-menu-item:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--primary, var(--foreground, #64748b)) 11%, transparent);
+}
+.agy-cp-menu-item:disabled {
+  opacity: 0.48;
+  cursor: wait;
+}
+.agy-cp-menu-item svg {
+  flex: 0 0 auto;
+  opacity: 0.82;
 }
 .agy-cp-menu-sep {
   height: 1px;
-  margin: 4px 6px;
-  background: color-mix(in oklab, var(--border, #334155) 75%, transparent);
+  margin: 5px 8px;
+  background: color-mix(in oklab, var(--border, rgba(148, 163, 184, 0.25)) 85%, transparent);
 }
 .agy-cp-toggle-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 5px 10px;
-  font-size: 12px;
+  gap: 12px;
+  padding: 6px 10px;
+  font-size: 12.5px;
   cursor: pointer;
-  border-radius: 8px;
+  border-radius: 10px;
+  transition: background-color 120ms ease;
 }
 .agy-cp-toggle-row:hover {
-  background: color-mix(in oklab, var(--secondary, #334155) 55%, transparent);
+  background: color-mix(in oklab, var(--foreground, #64748b) 6%, transparent);
+}
+.agy-cp-switch {
+  position: relative;
+  display: inline-block;
+  width: 34px;
+  height: 19px;
+  flex-shrink: 0;
+}
+.agy-cp-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+  position: absolute;
+}
+.agy-cp-switch span {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--foreground, #94a3b8) 22%, transparent);
+  transition: background-color 150ms ease;
+}
+.agy-cp-switch span::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.agy-cp-switch input:checked + span {
+  background: var(--primary, #4f46e5);
+}
+.agy-cp-switch input:checked + span::after {
+  transform: translateX(15px);
 }
 .agy-cp-worker-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 5px 10px;
+  padding: 6px 10px 4px;
   font-size: 11.5px;
-  opacity: 0.85;
+  color: var(--muted-foreground, currentColor);
+}
+.agy-cp-worker-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.agy-cp-worker-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--muted-foreground, #94a3b8) 60%, transparent);
+  flex: 0 0 auto;
+}
+.agy-cp-worker-dot[data-active="1"] {
+  background: #10b981;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.22);
 }
 .agy-cp-mini-link {
-  border: none;
-  background: color-mix(in oklab, var(--secondary, #334155) 70%, transparent);
-  color: inherit;
-  border-radius: 6px;
-  padding: 2px 7px;
-  font-size: 11px;
+  border: 1px solid color-mix(in oklab, var(--border, rgba(148, 163, 184, 0.3)) 85%, transparent);
+  background: color-mix(in oklab, var(--card, #ffffff) 48%, transparent);
+  color: var(--foreground, inherit);
+  border-radius: 8px;
+  padding: 3px 9px;
+  font-size: 11.5px;
+  font-weight: 500;
   cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
 }
-[data-agy-cp="action-banner"] {
-  display: none;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 12px;
-  margin-bottom: 6px;
-  border-radius: 10px;
-  font-size: 12px;
-  color: var(--foreground, #e2e8f0);
-  background: color-mix(in oklab, var(--card, #181b26) 92%, transparent);
-  border: 1px solid color-mix(in oklab, var(--border, #334155) 85%, transparent);
-  box-sizing: border-box;
-  width: 100%;
-}
-[data-agy-cp="action-banner"][data-visible="1"] {
-  display: flex;
+.agy-cp-mini-link:hover {
+  border-color: color-mix(in oklab, var(--primary, #4f46e5) 45%, var(--border, transparent));
+  background: color-mix(in oklab, var(--primary, #4f46e5) 12%, transparent);
 }
 .agy-cp-banner-text {
   min-width: 0;
@@ -243,6 +384,7 @@ const PAGE_CSS = `
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 500;
 }
 .agy-cp-banner-actions {
   display: flex;
@@ -252,11 +394,18 @@ const PAGE_CSS = `
 }
 @keyframes agy-cp-pulse {
   0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.45; transform: scale(0.82); }
+  50% { opacity: 0.45; transform: scale(0.84); }
 }
 @keyframes agy-cp-slide {
-  0% { left: -40%; }
+  0% { left: -42%; }
   100% { left: 100%; }
+}
+@keyframes agy-cp-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes agy-cp-pop {
+  from { opacity: 0; transform: translateY(4px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 `;
 
@@ -299,6 +448,16 @@ export function buildInjectionExpression({
       try { window.__AGY_CP__.dispose(); } catch {}
     }
 
+    const ICONS = {
+      sparkle: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/></svg>',
+      spinner: '<svg class="agy-cp-spin" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>',
+      chevron: '<svg class="agy-cp-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>',
+      handoff: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>',
+      copy: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>',
+      save: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>',
+      paste: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="8" height="4" x="8" y="2" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>',
+    };
+
     let disposed = false;
     let config = BOOT.initialConfig || {
       features: { progressBar: true, ghostPredict: true, draftPolish: true, exportHandoff: true },
@@ -310,7 +469,7 @@ export function buildInjectionExpression({
     let consecutiveFailures = 0;
     let isComposing = false;
     let dismissedPredictionKey = '';
-    let lastContentSignature = '';
+    let lastContentCharCount = -1;
     let lastObservedConversationId = '';
     let polishBusy = false;
     let handoffBusy = false;
@@ -320,6 +479,7 @@ export function buildInjectionExpression({
     let claimingHandoffId = '';
     let activeEditor = null;
     let activeToolbar = null;
+    let activeSplit = null;
     let activeMenu = null;
     let activeProgressBar = null;
     let activeActionBanner = null;
@@ -396,14 +556,31 @@ export function buildInjectionExpression({
       if (!card) return null;
       const btns = Array.from(card.querySelectorAll('button'));
       for (const b of btns) {
+        if (b.closest('[data-agy-cp]')) continue;
         const aria = String(b.getAttribute('aria-label') || '');
         if (/选择模型|select model|model/i.test(aria)) return b;
       }
       for (const b of btns) {
+        if (b.closest('[data-agy-cp]')) continue;
         const txt = String(b.innerText || '').trim();
         if (/gemini|claude|gpt|orchestrator|neon|carbon|helium|hydrogen/i.test(txt)) return b;
       }
       return null;
+    }
+
+    function findModelRowAnchor(modelBtn, card) {
+      if (!modelBtn) return null;
+      let child = modelBtn;
+      let parent = modelBtn.parentElement;
+      for (let depth = 0; depth < 6 && parent && parent !== card; depth++) {
+        const cs = getComputedStyle(parent);
+        if ((cs.display === 'flex' || cs.display === 'inline-flex') && cs.flexDirection === 'row') {
+          return { rowContainer: parent, anchorChild: child };
+        }
+        child = parent;
+        parent = parent.parentElement;
+      }
+      return modelBtn.parentElement ? { rowContainer: modelBtn.parentElement, anchorChild: modelBtn } : null;
     }
 
     function getEditorPlainText(editor) {
@@ -417,8 +594,10 @@ export function buildInjectionExpression({
       if (nonPlain) return true;
       const card = findComposerCard(editor);
       if (card) {
-        const attachments = card.querySelectorAll('[data-attachment], [aria-label*="移除"], [aria-label*="Remove"], img');
+        const attachments = card.querySelectorAll('[data-attachment], [aria-label*="移除"], [aria-label*="Remove"]');
         if (attachments.length > 0) return true;
+        const cardImgs = Array.from(card.querySelectorAll('img')).filter((img) => !img.closest('button'));
+        if (cardImgs.length > 0) return true;
       }
       return false;
     }
@@ -510,9 +689,9 @@ export function buildInjectionExpression({
       return { ok: false, restored };
     }
 
-    function computeFilteredConversationLength() {
+    function computeFilteredConversationCharCount() {
       const root = document.querySelector('main') || document.body;
-      if (!root) return '';
+      if (!root) return 0;
       const composer = document.querySelector('.surface-composer');
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       let totalChars = 0;
@@ -527,38 +706,49 @@ export function buildInjectionExpression({
         if (/^(?:思考了|thought for|running|已耗时)\\s*\\d+/i.test(txt)) continue;
         totalChars += txt.length;
       }
-      return String(totalChars);
+      return totalChars;
     }
 
     function readDomStepsAndStage() {
       let stepsDone = 0;
       let stepsTotal = 0;
-      const checkboxes = document.querySelectorAll('[data-step-status], [role="listitem"] input[type="checkbox"]');
-      if (checkboxes.length > 0) {
-        for (const el of checkboxes) {
-          if (el.closest('[data-agy-cp]')) continue;
-          const st = el.getAttribute('data-step-status');
-          if (st) {
-            stepsTotal += 1;
-            if (st === 'done' || st === 'completed') stepsDone += 1;
-          } else if (el.tagName === 'INPUT') {
-            stepsTotal += 1;
-            if (el.checked) stepsDone += 1;
+      let activeStepTitle = '';
+
+      const planItemsAll = Array.from(document.querySelectorAll('li[data-testid="step-plan-item"]')).filter(
+        (el) => !el.closest('[data-agy-cp]')
+      );
+      if (planItemsAll.length > 0) {
+        const lastItem = planItemsAll[planItemsAll.length - 1];
+        const latestList = lastItem.closest('ol, ul') || lastItem.parentElement;
+        const items = latestList
+          ? Array.from(latestList.querySelectorAll('li[data-testid="step-plan-item"]'))
+          : planItemsAll;
+        for (const item of items) {
+          stepsTotal += 1;
+          const st = String(item.getAttribute('data-status') || '').toLowerCase();
+          if (st === 'done' || st === 'completed' || st === 'skipped') {
+            stepsDone += 1;
+          } else if (st === 'in_progress' && !activeStepTitle) {
+            const titleEl = item.querySelector('[title]') || item.querySelector('span.truncate');
+            activeStepTitle = String(titleEl?.getAttribute('title') || titleEl?.textContent || '').trim().slice(0, 60);
           }
         }
       }
 
       let domStageHint = '';
-      const runningBtn = Array.from(document.querySelectorAll('button')).find((b) => {
-        if (b.closest('[data-agy-cp]')) return false;
-        const t = String(b.innerText || '').trim();
-        return /^Running\\s+/i.test(t);
-      });
+      const runningBtn =
+        document.querySelector('button[data-testid="tool-group-collapsible"][aria-label^="Running "]') ||
+        Array.from(document.querySelectorAll('button')).find((b) => {
+          if (b.closest('[data-agy-cp]')) return false;
+          const label = String(b.getAttribute('aria-label') || b.innerText || '').trim();
+          return /^Running\\s+/i.test(label);
+        });
       if (runningBtn) {
-        domStageHint = String(runningBtn.innerText || '').replace(/^Running\\s+/i, '').trim().slice(0, 60);
+        const rawLabel = String(runningBtn.getAttribute('aria-label') || runningBtn.innerText || '').split(/\\r?\\n/)[0];
+        domStageHint = rawLabel.replace(/^Running\\s+/i, '').trim().slice(0, 60);
       }
 
-      return { stepsDone, stepsTotal, domStageHint };
+      return { stepsDone, stepsTotal, activeStepTitle, domStageHint };
     }
 
     function showBanner(text, actions = [], autoHideMs = 0) {
@@ -567,7 +757,7 @@ export function buildInjectionExpression({
         clearTimeout(pendingBannerTimer);
         pendingBannerTimer = null;
       }
-      activeActionBanner.innerHTML = '';
+      activeActionBanner.textContent = '';
       const textEl = document.createElement('div');
       textEl.className = 'agy-cp-banner-text';
       textEl.textContent = text;
@@ -608,7 +798,7 @@ export function buildInjectionExpression({
       }
       if (activeActionBanner) {
         activeActionBanner.setAttribute('data-visible', '0');
-        activeActionBanner.innerHTML = '';
+        activeActionBanner.textContent = '';
       }
     }
 
@@ -683,20 +873,27 @@ export function buildInjectionExpression({
       }
 
       const hasSteps = Number(latestState.stepsTotal) > 0 && Number.isFinite(latestState.percent);
+      const pctBadgeText = hasSteps
+        ? ('步骤 ' + latestState.stepsDone + '/' + latestState.stepsTotal + ' ' + latestState.percent + '%')
+        : '';
       const stageText = latestState.isStale
         ? ('已静默 ' + latestState.silentSec + 's，可能卡住或等待远端响应')
-        : (hasSteps
-            ? ('步骤 ' + latestState.stepsDone + '/' + latestState.stepsTotal + '  ' + latestState.percent + '%  ' + latestState.stageLabel)
-            : latestState.stageLabel);
+        : (latestState.stageLabel || latestState.activeStepTitle || '模型处理中');
+      const rateText = latestState.isStale
+        ? ''
+        : (latestState.liveRateText || (latestState.streamActive ? '接收中' : ''));
+      const elapsedText = (latestState.isStale ? '总耗时 ' : '耗时 ') + latestState.elapsedSec + 's';
+      const fillWidth = hasSteps ? (Math.max(5, Math.min(100, latestState.percent)) + '%') : '';
 
-      const metaText = latestState.isStale
-        ? ('总耗时 ' + latestState.elapsedSec + 's')
-        : (latestState.streamActive
-            ? ('流式接收活跃  耗时 ' + latestState.elapsedSec + 's')
-            : ('耗时 ' + latestState.elapsedSec + 's'));
-
-      const fillWidth = hasSteps ? (Math.max(4, Math.min(100, latestState.percent)) + '%') : '';
-      const key = (latestState.isStale ? '1' : '0') + '|' + (hasSteps ? '1' : '0') + '|' + fillWidth + '|' + stageText + '|' + metaText;
+      const key = [
+        latestState.isStale ? '1' : '0',
+        hasSteps ? '1' : '0',
+        fillWidth,
+        pctBadgeText,
+        stageText,
+        rateText,
+        elapsedText,
+      ].join('|');
       if (lastProgressKey === key) return;
       lastProgressKey = key;
 
@@ -717,13 +914,24 @@ export function buildInjectionExpression({
         const fill = document.createElement('div');
         fill.className = 'agy-cp-fill';
         track.appendChild(fill);
+        const pct = document.createElement('span');
+        pct.className = 'agy-cp-pct-pill';
         const stage = document.createElement('span');
         stage.className = 'agy-cp-stage';
         left.appendChild(dot);
         left.appendChild(track);
+        left.appendChild(pct);
         left.appendChild(stage);
+
         const meta = document.createElement('div');
         meta.className = 'agy-cp-meta';
+        const rate = document.createElement('span');
+        rate.className = 'agy-cp-rate-pill';
+        const elapsed = document.createElement('span');
+        elapsed.className = 'agy-cp-elapsed';
+        meta.appendChild(rate);
+        meta.appendChild(elapsed);
+
         activeProgressBar.appendChild(left);
         activeProgressBar.appendChild(meta);
       }
@@ -733,10 +941,21 @@ export function buildInjectionExpression({
         fillEl.className = hasSteps ? 'agy-cp-fill' : 'agy-cp-fill indeterminate';
         fillEl.style.width = fillWidth;
       }
+      const pctEl = activeProgressBar.querySelector('.agy-cp-pct-pill');
+      if (pctEl) {
+        pctEl.style.display = pctBadgeText ? 'inline-flex' : 'none';
+        if (pctEl.textContent !== pctBadgeText) pctEl.textContent = pctBadgeText;
+      }
       const stageEl = activeProgressBar.querySelector('.agy-cp-stage');
       if (stageEl && stageEl.textContent !== stageText) stageEl.textContent = stageText;
-      const metaEl = activeProgressBar.querySelector('.agy-cp-meta');
-      if (metaEl && metaEl.textContent !== metaText) metaEl.textContent = metaText;
+
+      const rateEl = activeProgressBar.querySelector('.agy-cp-rate-pill');
+      if (rateEl) {
+        rateEl.style.display = rateText ? 'inline-flex' : 'none';
+        if (rateEl.textContent !== rateText) rateEl.textContent = rateText;
+      }
+      const elapsedEl = activeProgressBar.querySelector('.agy-cp-elapsed');
+      if (elapsedEl && elapsedEl.textContent !== elapsedText) elapsedEl.textContent = elapsedText;
     }
 
     async function copyTextVerified(text) {
@@ -1021,7 +1240,7 @@ export function buildInjectionExpression({
           return false;
         }
       }
-      const mainLen = Number(computeFilteredConversationLength() || 0);
+      const mainLen = computeFilteredConversationCharCount();
       return mainLen < 120;
     }
 
@@ -1194,18 +1413,22 @@ export function buildInjectionExpression({
 
     function closeMenu() {
       if (activeMenu) activeMenu.setAttribute('data-open', '0');
+      if (activeSplit) activeSplit.setAttribute('data-menu-open', '0');
     }
 
     function renderMenuContent() {
       if (!activeMenu) return;
-      activeMenu.innerHTML = '';
+      activeMenu.textContent = '';
 
-      const addItem = (label, onClick, disabled = false) => {
+      const addItem = (iconSvg, label, onClick, disabled = false) => {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'agy-cp-menu-item';
-        btn.textContent = label;
         btn.disabled = disabled;
+        btn.innerHTML = iconSvg;
+        const txt = document.createElement('span');
+        txt.textContent = label;
+        btn.appendChild(txt);
         btn.addEventListener('click', (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
@@ -1215,11 +1438,11 @@ export function buildInjectionExpression({
       };
 
       if (config?.features?.exportHandoff !== false) {
-        addItem('交接到新对话窗口', () => void handleHandoffToNewChat(), handoffBusy);
-        addItem('复制干净 Markdown', () => void handleExportMarkdown('copy'), exportBusy);
-        addItem('另存干净 Markdown', () => void handleExportMarkdown('save'), exportBusy);
+        addItem(ICONS.handoff, '交接到新对话窗口', () => void handleHandoffToNewChat(), handoffBusy);
+        addItem(ICONS.copy, '复制干净 Markdown', () => void handleExportMarkdown('copy'), exportBusy);
+        addItem(ICONS.save, '另存干净 Markdown', () => void handleExportMarkdown('save'), exportBusy);
         if (hasLastHandoff) {
-          addItem('粘贴上次交接稿', () => void handlePasteLastHandoff());
+          addItem(ICONS.paste, '粘贴上次交接稿', () => void handlePasteLastHandoff());
         }
         const sep = document.createElement('div');
         sep.className = 'agy-cp-menu-sep';
@@ -1237,9 +1460,12 @@ export function buildInjectionExpression({
         row.className = 'agy-cp-toggle-row';
         const span = document.createElement('span');
         span.textContent = title;
+        const sw = document.createElement('span');
+        sw.className = 'agy-cp-switch';
         const cb = document.createElement('input');
         cb.type = 'checkbox';
         cb.checked = config?.features?.[key] !== false;
+        const slider = document.createElement('span');
         cb.addEventListener('change', async () => {
           try {
             const res = await apiFetch('/api/config', {
@@ -1253,8 +1479,10 @@ export function buildInjectionExpression({
             cb.checked = !cb.checked;
           }
         });
+        sw.appendChild(cb);
+        sw.appendChild(slider);
         row.appendChild(span);
-        row.appendChild(cb);
+        row.appendChild(sw);
         activeMenu.appendChild(row);
       }
 
@@ -1264,11 +1492,19 @@ export function buildInjectionExpression({
 
       const workerRow = document.createElement('div');
       workerRow.className = 'agy-cp-worker-row';
-      const wText = document.createElement('span');
+      const wLabel = document.createElement('span');
+      wLabel.className = 'agy-cp-worker-label';
+      const wDot = document.createElement('span');
+      wDot.className = 'agy-cp-worker-dot';
       const active = Boolean(latestWorker?.predictWorkerActive);
+      wDot.setAttribute('data-active', active ? '1' : '0');
+      const wText = document.createElement('span');
       wText.textContent = active
         ? ('Helium 热进程 ' + (latestWorker.predictTurnsUsed || 0) + '/' + (latestWorker.maxTurnsPerWorker || 20))
         : 'Helium 预测进程空闲';
+      wLabel.appendChild(wDot);
+      wLabel.appendChild(wText);
+
       const resetBtn = document.createElement('button');
       resetBtn.type = 'button';
       resetBtn.className = 'agy-cp-mini-link';
@@ -1285,18 +1521,28 @@ export function buildInjectionExpression({
           showBanner('重置失败', [], 2200);
         }
       });
-      workerRow.appendChild(wText);
+      workerRow.appendChild(wLabel);
       workerRow.appendChild(resetBtn);
       activeMenu.appendChild(workerRow);
     }
 
     function updateToolbarState() {
-      if (!activeToolbar) return;
-      const polishBtn = activeToolbar.querySelector('[data-agy-cp-action="polish"]');
+      if (!activeToolbar || !activeSplit) return;
+      const polishBtn = activeSplit.querySelector('[data-agy-cp-action="polish"]');
+      const divider = activeSplit.querySelector('.agy-cp-split-div');
+      const polishEnabled = config?.features?.draftPolish !== false;
+      activeSplit.setAttribute('data-polish-hidden', polishEnabled ? '0' : '1');
       if (polishBtn) {
-        polishBtn.style.display = config?.features?.draftPolish === false ? 'none' : 'inline-flex';
+        polishBtn.style.display = polishEnabled ? 'inline-flex' : 'none';
         polishBtn.disabled = polishBusy;
-        polishBtn.textContent = polishBusy ? '润色中...' : '润色';
+        const targetIcon = polishBusy ? ICONS.spinner : ICONS.sparkle;
+        if (polishBtn.getAttribute('data-icon-state') !== (polishBusy ? 'busy' : 'idle')) {
+          polishBtn.setAttribute('data-icon-state', polishBusy ? 'busy' : 'idle');
+          polishBtn.innerHTML = targetIcon;
+        }
+      }
+      if (divider) {
+        divider.style.display = polishEnabled ? 'block' : 'none';
       }
       activeToolbar.style.display = consecutiveFailures >= 3 ? 'none' : 'inline-flex';
     }
@@ -1350,30 +1596,41 @@ export function buildInjectionExpression({
       }
 
       const modelBtn = findModelButton(card);
-      if (modelBtn && modelBtn.parentElement) {
-        const anchor = modelBtn.parentElement;
-        if (!card.querySelector('[data-agy-cp="toolbar"]')) {
+      const anchor = findModelRowAnchor(modelBtn, card);
+      if (anchor && anchor.anchorChild) {
+        const existing = card.querySelector('[data-agy-cp="toolbar"]');
+        if (!existing) {
           const tb = document.createElement('div');
           tb.setAttribute('data-agy-cp', 'toolbar');
 
+          const split = document.createElement('div');
+          split.className = 'agy-cp-split';
+          split.setAttribute('data-menu-open', '0');
+
           const polishBtn = document.createElement('button');
           polishBtn.type = 'button';
-          polishBtn.className = 'agy-cp-btn';
+          polishBtn.className = 'agy-cp-split-main';
           polishBtn.setAttribute('data-agy-cp-action', 'polish');
-          polishBtn.title = '草稿润色 ' + (config.polishShortcut || 'Alt+Shift+P');
-          polishBtn.textContent = '润色';
+          polishBtn.setAttribute('aria-label', '润色草稿');
+          polishBtn.title = '润色草稿 ' + (config.polishShortcut || 'Alt+Shift+P');
+          polishBtn.setAttribute('data-icon-state', 'idle');
+          polishBtn.innerHTML = ICONS.sparkle;
           polishBtn.addEventListener('click', (ev) => {
             ev.preventDefault();
             ev.stopPropagation();
             void handlePolishTrigger();
           });
 
-          const menuBtn = document.createElement('button');
-          menuBtn.type = 'button';
-          menuBtn.className = 'agy-cp-btn agy-cp-btn-icon';
-          menuBtn.title = 'Composer Plus 菜单';
-          menuBtn.textContent = '⋯';
-          menuBtn.addEventListener('click', (ev) => {
+          const div = document.createElement('span');
+          div.className = 'agy-cp-split-div';
+
+          const dropBtn = document.createElement('button');
+          dropBtn.type = 'button';
+          dropBtn.className = 'agy-cp-split-drop';
+          dropBtn.setAttribute('aria-label', 'Composer Plus 选项');
+          dropBtn.title = 'Composer Plus';
+          dropBtn.innerHTML = ICONS.chevron;
+          dropBtn.addEventListener('click', (ev) => {
             ev.preventDefault();
             ev.stopPropagation();
             const isOpen = activeMenu?.getAttribute('data-open') === '1';
@@ -1382,6 +1639,7 @@ export function buildInjectionExpression({
             } else {
               renderMenuContent();
               activeMenu?.setAttribute('data-open', '1');
+              activeSplit?.setAttribute('data-menu-open', '1');
             }
           });
 
@@ -1390,15 +1648,22 @@ export function buildInjectionExpression({
           menu.setAttribute('data-agy-cp', 'menu');
           menu.setAttribute('data-open', '0');
 
-          tb.appendChild(polishBtn);
-          tb.appendChild(menuBtn);
+          split.appendChild(polishBtn);
+          split.appendChild(div);
+          split.appendChild(dropBtn);
+          tb.appendChild(split);
           tb.appendChild(menu);
-          anchor.insertAdjacentElement('afterend', tb);
+          anchor.anchorChild.insertAdjacentElement('afterend', tb);
           activeToolbar = tb;
+          activeSplit = split;
           activeMenu = menu;
         } else {
-          activeToolbar = card.querySelector('[data-agy-cp="toolbar"]');
-          activeMenu = card.querySelector('[data-agy-cp="menu"]');
+          if (existing.parentElement !== anchor.rowContainer) {
+            anchor.anchorChild.insertAdjacentElement('afterend', existing);
+          }
+          activeToolbar = existing;
+          activeSplit = existing.querySelector('.agy-cp-split');
+          activeMenu = existing.querySelector('[data-agy-cp="menu"]');
         }
       }
       updateAllViews();
@@ -1506,19 +1771,21 @@ export function buildInjectionExpression({
       const route = parseRoute();
       if (route.conversationId !== lastObservedConversationId) {
         lastObservedConversationId = route.conversationId;
-        lastContentSignature = '';
+        lastContentCharCount = -1;
         latestState = null;
         dismissedPredictionKey = '';
         undoSnapshot = null;
         hideBanner();
         updateAllViews();
       }
-      const stopBtn = document.querySelector('button.agy-stop-button');
+      const stopBtn =
+        document.querySelector('button[data-testid="input-cancel-button"]') ||
+        document.querySelector('button.agy-stop-button');
       const stopButtonPresent = Boolean(stopBtn && stopBtn.getBoundingClientRect().width > 0);
-      const { stepsDone, stepsTotal, domStageHint } = readDomStepsAndStage();
-      const sig = computeFilteredConversationLength();
-      const contentGrew = Boolean(lastContentSignature && sig !== lastContentSignature);
-      lastContentSignature = sig;
+      const { stepsDone, stepsTotal, activeStepTitle, domStageHint } = readDomStepsAndStage();
+      const charCount = computeFilteredConversationCharCount();
+      const contentGrew = lastContentCharCount >= 0 && charCount > lastContentCharCount;
+      lastContentCharCount = charCount;
 
       try {
         const res = await apiFetch('/api/heartbeat', {
@@ -1530,6 +1797,8 @@ export function buildInjectionExpression({
             stopButtonPresent,
             stepsDone,
             stepsTotal,
+            activeStepTitle,
+            contentCharCount: charCount,
             contentGrew,
             domStageHint,
           },
@@ -1554,7 +1823,7 @@ export function buildInjectionExpression({
         }
       } finally {
         if (!disposed) {
-          const nextMs = consecutiveFailures >= 3 ? 5000 : 1000;
+          const nextMs = consecutiveFailures >= 3 ? 5000 : (latestState?.phase === 'running' ? 600 : 1200);
           heartbeatTimer = setTimeout(() => void sendHeartbeat(), nextMs);
         }
       }

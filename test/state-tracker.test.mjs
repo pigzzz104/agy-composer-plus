@@ -85,9 +85,25 @@ test('流式心跳绑定 turnEpoch 并在超过阈值时触发静默告警', () 
     stopButtonPresent: true,
     stepsDone: 2,
     stepsTotal: 4,
+    activeStepTitle: '实现步骤百分比',
+    contentCharCount: 100,
+    contentGrew: true,
+  });
+  now += 1000;
+  tracker.recordFrontendHeartbeat({
+    targetId: 't1',
+    conversationId: cid,
+    stopButtonPresent: true,
+    stepsDone: 2,
+    stepsTotal: 4,
+    activeStepTitle: '实现步骤百分比',
+    contentCharCount: 220,
     contentGrew: true,
   });
   snap = tracker.getSnapshot(cid, { staleWarnSec: 15 });
   assert.equal(snap.isStale, false);
   assert.equal(snap.percent, 50);
+  assert.equal(snap.activeStepTitle, '实现步骤百分比');
+  assert.equal(snap.generatedCharsThisTurn, 120);
+  assert.match(snap.liveRateText, /字\/s$/);
 });

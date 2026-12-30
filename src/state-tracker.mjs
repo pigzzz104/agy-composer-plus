@@ -1,9 +1,10 @@
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { findTranscriptPath } from './transcript-parser.mjs';
 
 const STOP_CONFIRM_DEBOUNCE_MS = 600;
 const STALE_NO_BUTTON_RECOVERY_MS = 30_000;
+const RATE_WINDOW_MS = 4000;
 const MAX_TRACKED_CONVERSATIONS = 48;
 
 const TOOL_LABEL_MAP = new Map([
@@ -78,9 +79,15 @@ export class StateTracker {
         lastDomGrowthAtMs: 0,
         lastTranscriptMtimeMs: 0,
         lastTranscriptSize: 0,
+        lastChunksBytes: 0,
+        lastContentCharCount: -1,
+        generatedCharsThisTurn: 0,
         streamBytesThisTurn: 0,
+        charSamples: [],
+        byteSamples: [],
         activeToolName: '',
         activeToolSummary: '',
+        activeStepTitle: '',
         stageLabel: '',
         stepsDone: 0,
         stepsTotal: 0,
@@ -124,12 +131,50 @@ export class StateTracker {
     return this.knownFrontendSessions.has(String(conversationId || '').trim());
   }
 
+  _pushRateSample(samples, now, delta) {
+    if (delta > 0) {
+      samples.push({ ts: now, delta });
+    }
+    const cutoff = now - RATE_WINDOW_MS;
+    while (samples.length > 0 && samples[0].ts < cutoff) {
+      samples.shift();
+    }
+  }
+
+  _computeWindowRate(samples, now) {
+    const cutoff = now - RATE_WINDOW_MS;
+    while (samples.length > 0 && samples[0].ts < cutoff) {
+      samples.shift();
+    }
+    if (samples.length === 0) return 0;
+    let total = 0;
+    for (const item of samples) total += item.delta;
+    const spanMs = Math.max(1000, now - samples[0].ts + 500);
+    return total / (spanMs / 1000);
+  }
+
+  _formatLiveRate(charsPerSec, bytesPerSec) {
+    if (charsPerSec >= 1) {
+      return `${Math.round(charsPerSec)} 字/s`;
+    }
+    if (bytesPerSec >= 1024) {
+      return `${(bytesPerSec / 1024).toFixed(1)} KB/s`;
+    }
+    if (bytesPerSec >= 64) {
+      return `${Math.round(bytesPerSec)} B/s`;
+    }
+    return '';
+  }
+
   _startTurnIfIdle(s, now, label = '模型思考中') {
     if (s.phase !== 'running') {
       s.phase = 'running';
       s.turnEpoch += 1;
       s.turnStartedAtMs = now;
+      s.generatedCharsThisTurn = 0;
       s.streamBytesThisTurn = 0;
+      s.charSamples = [];
+      s.byteSamples = [];
       s.activeToolName = '';
       s.activeToolSummary = '';
       s.stageLabel = label;
@@ -146,6 +191,8 @@ export class StateTracker {
     s.activeToolName = '';
     s.activeToolSummary = '';
     s.stageLabel = '';
+    s.charSamples = [];
+    s.byteSamples = [];
     s.stopButtonMissingSinceMs = 0;
     s.pendingStopTimerAtMs = 0;
     s.deferredStop = null;
@@ -227,6 +274,7 @@ export class StateTracker {
     const now = this.nowFn();
     s.lastStreamAtMs = now;
     s.streamBytesThisTurn += bytes;
+    this._pushRateSample(s.byteSamples, now, bytes);
     if (!s.activeToolName) {
       s.stageLabel = '正在接收模型输出';
     }
@@ -250,15 +298,33 @@ export class StateTracker {
     if (Number.isFinite(payload.stepsDone) && Number.isFinite(payload.stepsTotal) && payload.stepsTotal > 0) {
       s.stepsDone = Math.max(0, Math.min(payload.stepsTotal, Math.round(payload.stepsDone)));
       s.stepsTotal = Math.round(payload.stepsTotal);
+      s.activeStepTitle = typeof payload.activeStepTitle === 'string' ? payload.activeStepTitle.trim().slice(0, 60) : '';
     } else if (payload.stepsTotal === 0) {
       s.stepsDone = 0;
       s.stepsTotal = 0;
+      s.activeStepTitle = '';
     }
 
-    if (payload.contentGrew) {
+    const rawCharCount = Number(payload.contentCharCount);
+    const hasCharCount = Number.isFinite(rawCharCount) && rawCharCount >= 0;
+    let charDelta = 0;
+    if (hasCharCount) {
+      if (s.lastContentCharCount >= 0 && rawCharCount > s.lastContentCharCount) {
+        charDelta = rawCharCount - s.lastContentCharCount;
+      }
+      s.lastContentCharCount = rawCharCount;
+    }
+
+    if (charDelta > 0 || payload.contentGrew) {
       s.lastDomGrowthAtMs = now;
-      if (s.phase === 'running' && !s.activeToolName) {
-        s.stageLabel = '正在接收模型输出';
+      if (s.phase === 'running') {
+        if (charDelta > 0) {
+          s.generatedCharsThisTurn += charDelta;
+          this._pushRateSample(s.charSamples, now, charDelta);
+        }
+        if (!s.activeToolName) {
+          s.stageLabel = '正在接收模型输出';
+        }
       }
     }
 
@@ -306,18 +372,47 @@ export class StateTracker {
       if (found) s.transcriptPath = found;
     }
     if (!s.transcriptPath || !existsSync(s.transcriptPath)) return;
+    const now = this.nowFn();
     try {
       const st = this.statFn(s.transcriptPath);
+      if (s.lastTranscriptSize > 0 && st.size > s.lastTranscriptSize) {
+        const delta = st.size - s.lastTranscriptSize;
+        s.streamBytesThisTurn += delta;
+        this._pushRateSample(s.byteSamples, now, delta);
+        s.lastStreamAtMs = now;
+      }
       if (st.size !== s.lastTranscriptSize || st.mtimeMs > s.lastTranscriptMtimeMs) {
         s.lastTranscriptSize = st.size;
         s.lastTranscriptMtimeMs = Math.max(s.lastTranscriptMtimeMs, st.mtimeMs);
       }
-      const chunksDir = join(dirname(s.transcriptPath), 'chunks', 'transcript');
-      if (existsSync(chunksDir)) {
-        const cst = this.statFn(chunksDir);
-        if (cst.mtimeMs > s.lastTranscriptMtimeMs) {
-          s.lastTranscriptMtimeMs = cst.mtimeMs;
+      let chunksTotalBytes = 0;
+      let chunksMaxMtime = 0;
+      for (const sub of ['transcript', 'transcript_full']) {
+        const dirPath = join(dirname(s.transcriptPath), 'chunks', sub);
+        if (!existsSync(dirPath)) continue;
+        const dst = this.statFn(dirPath);
+        if (dst.mtimeMs > chunksMaxMtime) chunksMaxMtime = dst.mtimeMs;
+        try {
+          for (const entry of readdirSync(dirPath)) {
+            const fst = this.statFn(join(dirPath, entry));
+            chunksTotalBytes += Number(fst.size || 0);
+            if (fst.mtimeMs > chunksMaxMtime) chunksMaxMtime = fst.mtimeMs;
+          }
+        } catch {
+          // 忽略并发写中目录枚举误差
         }
+      }
+      if (s.lastChunksBytes > 0 && chunksTotalBytes > s.lastChunksBytes) {
+        const cDelta = chunksTotalBytes - s.lastChunksBytes;
+        s.streamBytesThisTurn += cDelta;
+        this._pushRateSample(s.byteSamples, now, cDelta);
+        s.lastStreamAtMs = now;
+      }
+      if (chunksTotalBytes > 0) {
+        s.lastChunksBytes = chunksTotalBytes;
+      }
+      if (chunksMaxMtime > s.lastTranscriptMtimeMs) {
+        s.lastTranscriptMtimeMs = chunksMaxMtime;
       }
     } catch {
       // 忽略瞬时读取异常
@@ -360,9 +455,14 @@ export class StateTracker {
         phase: 'idle',
         turnEpoch: 0,
         stageLabel: '',
+        activeStepTitle: '',
         stepsDone: 0,
         stepsTotal: 0,
         percent: null,
+        liveCharsPerSec: 0,
+        liveBytesPerSec: 0,
+        liveRateText: '',
+        generatedCharsThisTurn: 0,
         elapsedSec: 0,
         silentSec: 0,
         isStale: false,
@@ -386,20 +486,33 @@ export class StateTracker {
     const silentSec = s.phase === 'running' && lastActiveAtMs > 0 ? Math.max(0, Math.floor((now - lastActiveAtMs) / 1000)) : 0;
     const isStale = s.phase === 'running' && silentSec >= Math.max(5, Number(staleWarnSec) || 15);
     const percent = s.stepsTotal > 0 ? Math.round((s.stepsDone / s.stepsTotal) * 100) : null;
+    const liveCharsPerSec = s.phase === 'running' ? this._computeWindowRate(s.charSamples, now) : 0;
+    const liveBytesPerSec = s.phase === 'running' ? this._computeWindowRate(s.byteSamples, now) : 0;
+    const liveRateText = s.phase === 'running' ? this._formatLiveRate(liveCharsPerSec, liveBytesPerSec) : '';
     const streamActive =
       s.phase === 'running' &&
-      ((s.lastDomGrowthAtMs > 0 && now - s.lastDomGrowthAtMs < 4000) ||
+      (Boolean(liveRateText) ||
+        (s.lastDomGrowthAtMs > 0 && now - s.lastDomGrowthAtMs < 4000) ||
         (s.lastTranscriptMtimeMs > 0 && now - s.lastTranscriptMtimeMs < 4000) ||
         (s.lastStreamAtMs > 0 && now - s.lastStreamAtMs < 4000));
+
+    const effectiveStage =
+      s.stageLabel ||
+      (s.phase === 'running' ? (s.activeStepTitle || '模型处理中') : '');
 
     return {
       conversationId: s.conversationId,
       phase: s.phase,
       turnEpoch: s.turnEpoch,
-      stageLabel: s.stageLabel || (s.phase === 'running' ? '模型处理中' : ''),
+      stageLabel: effectiveStage,
+      activeStepTitle: s.activeStepTitle,
       stepsDone: s.stepsDone,
       stepsTotal: s.stepsTotal,
       percent,
+      liveCharsPerSec: Math.round(liveCharsPerSec),
+      liveBytesPerSec: Math.round(liveBytesPerSec),
+      liveRateText,
+      generatedCharsThisTurn: s.generatedCharsThisTurn,
       elapsedSec,
       silentSec,
       isStale,
