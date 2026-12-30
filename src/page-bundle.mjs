@@ -1,4 +1,4 @@
-export const BUNDLE_VERSION = '1.5.1';
+export const BUNDLE_VERSION = '1.5.2';
 
 const PAGE_CSS = `
 :root,
@@ -238,20 +238,35 @@ const PAGE_CSS = `
   inset: 0;
   pointer-events: none;
   user-select: none;
-  white-space: pre-wrap;
-  word-break: break-word;
   overflow: hidden;
   color: var(--agy-cp-ghost-fg);
   z-index: 2;
   display: none;
+  align-items: flex-start;
+  box-sizing: border-box;
+  max-width: 100%;
 }
 .agy-cp-ghost[data-visible="1"] {
-  display: block;
+  display: flex;
+}
+.agy-cp-ghost-line {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+.agy-cp-ghost-text {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .agy-cp-ghost-badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: 0 0 auto;
   margin-left: 8px;
   padding: 0 6px;
   height: 18px;
@@ -262,8 +277,6 @@ const PAGE_CSS = `
   border: 1px solid var(--agy-cp-badge-border);
   background: var(--agy-cp-badge-bg);
   color: var(--agy-cp-muted);
-  vertical-align: middle;
-  transform: translateY(-1px);
   box-sizing: border-box;
 }
 [data-agy-cp-ghost-host="1"] [data-placeholder],
@@ -1409,11 +1422,17 @@ export function buildInjectionExpression({
       lastGhostKey = predKey;
       syncGhostPosition(activeEditor);
       activeGhostEl.textContent = '';
-      activeGhostEl.appendChild(document.createTextNode(pred.text));
+      const line = document.createElement('span');
+      line.className = 'agy-cp-ghost-line';
+      const textSpan = document.createElement('span');
+      textSpan.className = 'agy-cp-ghost-text';
+      textSpan.textContent = pred.text;
       const badge = document.createElement('span');
       badge.className = 'agy-cp-ghost-badge';
       badge.textContent = 'Tab';
-      activeGhostEl.appendChild(badge);
+      line.appendChild(textSpan);
+      line.appendChild(badge);
+      activeGhostEl.appendChild(line);
       activeGhostEl.setAttribute('data-visible', '1');
       if (host) host.setAttribute('data-agy-cp-ghost-host', '1');
     }
