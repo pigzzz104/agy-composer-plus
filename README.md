@@ -175,3 +175,7 @@ node ~/.gemini/config/plugins/agy-composer-plus/scripts/cli.mjs reset-worker
 - **安装后页面没有出现润色按钮和进度条**：通常是直接打开了普通 Antigravity 图标而非带调试端口的启动器。执行 `scripts/setup-launcher.mjs status` 查看 `cdpConnected`，为 `false` 时执行 `install` 与 `relaunch`。
 - **进度条正常，但 Tab 预测、草稿润色或交接摘要无输出**：运行 `scripts/cli.mjs doctor` 检查 `agyBinary.exists` 是否为 `true`，并在终端手动运行一次 `agy` 确认登录状态有效。
 - **需要彻底卸载**：先运行 `scripts/setup-launcher.mjs uninstall` 移除本插件生成的启动器，再在插件目录删除 `agy-composer-plus`；如需清空配置与导出文件，另行删除 `~/.gemini/agy-composer-plus-data/`。
+
+## 版本历史
+
+完整版本演进与变更记录见 [CHANGELOG.md](./CHANGELOG.md)。
