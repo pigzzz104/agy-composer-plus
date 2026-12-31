@@ -1,4 +1,4 @@
-export const BUNDLE_VERSION = '1.5.2';
+export const BUNDLE_VERSION = '1.5.3';
 
 const PAGE_CSS = `
 :root,
@@ -280,8 +280,12 @@ const PAGE_CSS = `
   box-sizing: border-box;
 }
 [data-agy-cp-ghost-host="1"] [data-placeholder],
+[data-agy-cp-ghost-host="1"] [data-lexical-placeholder="true"],
 [data-agy-cp-ghost-host="1"] .pointer-events-none:not(.agy-cp-ghost) {
   opacity: 0 !important;
+}
+[data-agy-cp-ghost-host="1"][data-agy-cp-has-lexical-placeholder="1"]:not(:has([data-lexical-placeholder="true"])) .agy-cp-ghost {
+  display: none !important;
 }
 [data-agy-cp="toolbar"] {
   display: inline-flex;
@@ -602,8 +606,12 @@ export function buildInjectionExpression({
     let dismissedPredictionKey = '';
     let lastContentCharCount = -1;
     let lastObservedConversationId = '';
+    let lastObservedPathname = location.pathname || '';
     let lastTabAcceptAt = 0;
     let isWritingEditor = false;
+    let pendingEditSuppressUntil = 0;
+    let pendingEditRecheckTimer = null;
+    let pendingEditRaf = 0;
     let polishBusy = false;
     let handoffBusy = false;
     let exportBusy = false;
@@ -611,6 +619,7 @@ export function buildInjectionExpression({
     let pendingBannerTimer = null;
     let claimingHandoffId = '';
     let activeEditor = null;
+    let activeEditorHost = null;
     let activeToolbar = null;
     let activeSplit = null;
     let activeMenu = null;
@@ -619,6 +628,9 @@ export function buildInjectionExpression({
     let activeProgressBar = null;
     let activeActionBanner = null;
     let activeGhostEl = null;
+    let editorObserver = null;
+    let observedEditorEl = null;
+    let observedEditorHostEl = null;
     let menuResizeObserver = null;
     let cachedMainViewport = null;
     let domDirty = true;
@@ -853,8 +865,100 @@ export function buildInjectionExpression({
 
     function hasInlineEditorNodes(editor) {
       if (!editor) return false;
-      const nonPlain = editor.querySelector('[contenteditable="false"], [data-lexical-mention], [data-mention], img, svg, button, a[href], span[data-lexical-decorator="true"]');
+      const nonPlain = editor.querySelector('[contenteditable="false"], [data-lexical-mention], [data-mention], [data-lexical-decorator="true"], img, svg, button, a[href]');
       return Boolean(nonPlain);
+    }
+
+    function syncLexicalPlaceholderMarker(host) {
+      if (!host || typeof host.querySelector !== 'function') return false;
+      const hasNative = Boolean(host.querySelector('[data-lexical-placeholder="true"]'));
+      if (hasNative && host.getAttribute('data-agy-cp-has-lexical-placeholder') !== '1') {
+        host.setAttribute('data-agy-cp-has-lexical-placeholder', '1');
+      }
+      return hasNative;
+    }
+
+    function isEditorVisuallyEmpty(editor) {
+      if (!editor) return false;
+      if (hasInlineEditorNodes(editor)) return false;
+      const host = editor.parentElement;
+      const hasNativePlaceholder = syncLexicalPlaceholderMarker(host);
+      if (host && host.getAttribute('data-agy-cp-has-lexical-placeholder') === '1' && !hasNativePlaceholder) {
+        return false;
+      }
+      const rawText = String(editor.textContent || '').replace(/[\\u200B\\uFEFF]/g, '');
+      if (rawText.length > 0) return false;
+      const blockCount = editor.children ? editor.children.length : 0;
+      if (blockCount > 1) return false;
+      if (blockCount === 1) {
+        const firstTag = String(editor.children[0].tagName || '').toUpperCase();
+        if (firstTag && firstTag !== 'P' && firstTag !== 'DIV' && firstTag !== 'BR') {
+          return false;
+        }
+      }
+      if (typeof editor.querySelectorAll === 'function' && editor.querySelectorAll('br').length > 1) {
+        return false;
+      }
+      return true;
+    }
+
+    function isNodeInContainer(node, container) {
+      if (!container || !node) return false;
+      return node === container || (typeof container.contains === 'function' && container.contains(node));
+    }
+
+    function isEventInEditor(ev, { allowDocumentFallback = false, includeHost = false } = {}) {
+      if (!activeEditor) return false;
+      const target = ev?.target;
+      if (isNodeInContainer(target, activeEditor)) return true;
+      if (includeHost && isNodeInContainer(target, activeEditor.parentElement)) return true;
+      if (typeof ev?.composedPath === 'function') {
+        const path = ev.composedPath();
+        if (Array.isArray(path)) {
+          if (path.includes(activeEditor)) return true;
+          if (includeHost && activeEditor.parentElement && path.includes(activeEditor.parentElement)) return true;
+        }
+      }
+      if (allowDocumentFallback && (target === document || target === document.body || target === window)) {
+        return document.activeElement === activeEditor || isNodeInContainer(document.activeElement, activeEditor);
+      }
+      return false;
+    }
+
+    function isImageOnlyTransfer(dataTransfer) {
+      if (!dataTransfer) return false;
+      const files = Array.from(dataTransfer.files || []);
+      const items = Array.from(dataTransfer.items || []);
+      const imageFiles = files.filter((f) => /^image\\//i.test(String(f?.type || '')));
+      const hasImageItem =
+        imageFiles.length > 0 ||
+        items.some((item) => item?.kind === 'file' && /^image\\//i.test(String(item?.type || '')));
+      if (!hasImageItem) return false;
+      const plain = String(dataTransfer.getData?.('text/plain') || '');
+      if (!plain) return true;
+      const trimmedPlain = plain.trim();
+      if (imageFiles.length > 0) {
+        const names = imageFiles.map((f) => String(f?.name || '').trim()).filter(Boolean);
+        if (names.length > 0 && (names.includes(trimmedPlain) || trimmedPlain === names.join('\\n'))) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function hasTextualTransfer(dataTransfer) {
+      if (!dataTransfer) return false;
+      if (isImageOnlyTransfer(dataTransfer)) return false;
+      const plain = String(dataTransfer.getData?.('text/plain') || '');
+      if (plain.length > 0) return true;
+      const html = String(dataTransfer.getData?.('text/html') || '');
+      if (html.length > 0 && !/^\\s*(?:<!--[\\s\\S]*?-->\\s*)*<img\\b[^>]*>\\s*$/i.test(html)) {
+        return true;
+      }
+      const uri = String(dataTransfer.getData?.('text/uri-list') || '');
+      if (uri.length > 0) return true;
+      const types = Array.from(dataTransfer.types || []);
+      return types.some((t) => /^text\\//i.test(String(t || '')));
     }
 
     function hasStructuredDraftNodes(editor) {
@@ -932,6 +1036,7 @@ export function buildInjectionExpression({
       const beforeText = getEditorPlainText(editor);
       const beforeCmp = normalizeCompareText(beforeText);
       isWritingEditor = true;
+      hideGhostImmediate();
 
       try {
         const tryPasteSingle = async (text) => {
@@ -992,6 +1097,7 @@ export function buildInjectionExpression({
         return { ok: false, restored };
       } finally {
         isWritingEditor = false;
+        updateGhostDisplay();
       }
     }
 
@@ -1390,6 +1496,58 @@ export function buildInjectionExpression({
       activeGhostEl.style.letterSpacing = cs.letterSpacing;
     }
 
+    function hideGhostImmediate(ghostEl = activeGhostEl, hostEl = activeEditor?.parentElement || activeGhostEl?.parentElement || activeEditorHost) {
+      if (ghostEl) {
+        if (lastGhostKey !== '' || ghostEl.getAttribute('data-visible') === '1' || ghostEl.textContent !== '') {
+          lastGhostKey = '';
+          ghostEl.setAttribute('data-visible', '0');
+          ghostEl.textContent = '';
+        }
+      } else {
+        lastGhostKey = '';
+      }
+      if (hostEl && hostEl.hasAttribute('data-agy-cp-ghost-host')) {
+        hostEl.removeAttribute('data-agy-cp-ghost-host');
+      }
+    }
+
+    function clearPendingEditSuppression() {
+      pendingEditSuppressUntil = 0;
+      if (pendingEditRecheckTimer) {
+        clearTimeout(pendingEditRecheckTimer);
+        pendingEditRecheckTimer = null;
+      }
+    }
+
+    function scheduleGhostRecheck() {
+      if (disposed || pendingEditRaf) return;
+      pendingEditRaf = requestAnimationFrame(() => {
+        pendingEditRaf = 0;
+        if (!disposed) updateGhostDisplay();
+      });
+    }
+
+    function suppressGhostForPendingEdit(durationMs = 240) {
+      if (disposed) return;
+      const delay = Math.max(80, Number(durationMs) || 240);
+      const nextUntil = Date.now() + delay;
+      if (nextUntil > pendingEditSuppressUntil) {
+        pendingEditSuppressUntil = nextUntil;
+      }
+      hideGhostImmediate();
+      if (pendingEditRecheckTimer) {
+        clearTimeout(pendingEditRecheckTimer);
+      }
+      pendingEditRecheckTimer = setTimeout(() => {
+        pendingEditRecheckTimer = null;
+        if (disposed) return;
+        if (Date.now() >= pendingEditSuppressUntil) {
+          pendingEditSuppressUntil = 0;
+        }
+        updateGhostDisplay();
+      }, delay + 16);
+    }
+
     function updateGhostDisplay() {
       if (!activeEditor || !activeGhostEl) return;
       const host = activeEditor.parentElement;
@@ -1397,7 +1555,11 @@ export function buildInjectionExpression({
       const pred = latestState?.prediction;
       const sameConv = Boolean(route.conversationId && latestState?.conversationId === route.conversationId);
       const predKey = pred ? route.conversationId + ':' + pred.turnEpoch + ':' + pred.text : '';
-      const editorEmpty = getEditorPlainText(activeEditor) === '' && !hasInlineEditorNodes(activeEditor);
+      const editorEmpty = isEditorVisuallyEmpty(activeEditor);
+      if (!editorEmpty && pendingEditSuppressUntil > 0) {
+        clearPendingEditSuppression();
+      }
+      const pendingEditSuppressed = pendingEditSuppressUntil > 0 && Date.now() < pendingEditSuppressUntil;
       const shouldShow =
         Boolean(config?.features?.ghostPredict) &&
         sameConv &&
@@ -1406,19 +1568,21 @@ export function buildInjectionExpression({
         predKey !== dismissedPredictionKey &&
         editorEmpty &&
         !isComposing &&
+        !isWritingEditor &&
+        !pendingEditSuppressed &&
         consecutiveFailures < 3;
 
       if (!shouldShow) {
-        if (lastGhostKey !== '') {
-          lastGhostKey = '';
-          activeGhostEl.setAttribute('data-visible', '0');
-          activeGhostEl.textContent = '';
-          if (host) host.removeAttribute('data-agy-cp-ghost-host');
-        }
+        hideGhostImmediate(activeGhostEl, host);
         return;
       }
 
-      if (lastGhostKey === predKey) return;
+      if (lastGhostKey === predKey && activeGhostEl.getAttribute('data-visible') === '1') {
+        if (host && host.getAttribute('data-agy-cp-ghost-host') !== '1') {
+          host.setAttribute('data-agy-cp-ghost-host', '1');
+        }
+        return;
+      }
       lastGhostKey = predKey;
       syncGhostPosition(activeEditor);
       activeGhostEl.textContent = '';
@@ -1841,8 +2005,12 @@ export function buildInjectionExpression({
           return false;
         }
       }
-      const mainLen = computeFilteredConversationCharCount();
-      return mainLen < 120;
+      const mainRoot = findMainViewport(activeEditor) || findMainConversationView();
+      if (!mainRoot) return true;
+      const hasMessages = Boolean(
+        mainRoot.querySelector('[data-testid="user-message"], [data-testid="agent-response"]')
+      );
+      return !hasMessages;
     }
 
     async function handleHandoffToNewChat() {
@@ -2183,8 +2351,90 @@ export function buildInjectionExpression({
           activeProgressBar?.isConnected &&
           activeActionBanner?.isConnected &&
           activeGhostEl?.isConnected &&
+          activeGhostEl.parentElement === activeEditor.parentElement &&
+          observedEditorEl === activeEditor &&
+          observedEditorHostEl === (activeEditor.parentElement || null) &&
           activeMenu?.isConnected
       );
+    }
+
+    function disconnectEditorObserver() {
+      if (editorObserver) {
+        try { editorObserver.disconnect(); } catch {}
+        editorObserver = null;
+      }
+      observedEditorEl = null;
+      observedEditorHostEl = null;
+    }
+
+    function isOwnGhostMutation(mutation) {
+      if (!mutation) return false;
+      const target = mutation.target;
+      if (target && target.nodeType === 1 && target.closest && target.closest('[data-agy-cp]')) {
+        return true;
+      }
+      if (mutation.type === 'childList' && target === observedEditorHostEl) {
+        const changed = [...Array.from(mutation.addedNodes || []), ...Array.from(mutation.removedNodes || [])];
+        if (changed.length > 0 && changed.every((n) => n && n.nodeType === 1 && n.hasAttribute && n.hasAttribute('data-agy-cp'))) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function bindEditorObserver(editor, editorHost) {
+      if (observedEditorEl === editor && observedEditorHostEl === editorHost && editorObserver) {
+        return;
+      }
+      disconnectEditorObserver();
+      if (!editor || typeof MutationObserver !== 'function') return;
+      editorObserver = new MutationObserver((mutations) => {
+        if (disposed) return;
+        let relevant = false;
+        for (const m of mutations) {
+          if (!isOwnGhostMutation(m)) {
+            relevant = true;
+            break;
+          }
+        }
+        if (!relevant) return;
+        if (activeEditor && !isEditorVisuallyEmpty(activeEditor)) {
+          clearPendingEditSuppression();
+          hideGhostImmediate();
+        } else {
+          updateGhostDisplay();
+        }
+        if (undoSnapshot && activeEditor && getEditorPlainText(activeEditor) === '') {
+          undoSnapshot = null;
+        }
+      });
+      editorObserver.observe(editor, { childList: true, subtree: true, characterData: true });
+      if (editorHost && editorHost !== editor) {
+        editorObserver.observe(editorHost, { childList: true });
+      }
+      observedEditorEl = editor;
+      observedEditorHostEl = editorHost || null;
+    }
+
+    function checkRouteChange() {
+      const pathname = location.pathname || '';
+      lastObservedPathname = pathname;
+      const route = parseRoute();
+      if (route.conversationId === lastObservedConversationId) return false;
+      lastObservedConversationId = route.conversationId;
+      lastContentCharCount = -1;
+      cachedMainViewport = null;
+      lastDomScanResult = null;
+      domDirty = true;
+      latestState = null;
+      dismissedPredictionKey = '';
+      undoSnapshot = null;
+      isComposing = false;
+      clearPendingEditSuppression();
+      hideBanner();
+      hideGhostImmediate();
+      scheduleViewUpdate();
+      return true;
     }
 
     function ensureMounted(forceCheck = false) {
@@ -2195,21 +2445,43 @@ export function buildInjectionExpression({
       const outer = findComposerOuter(card);
       if (!card || !outer) return;
 
+      const editorHost = editor.parentElement || null;
       if (activeEditor !== editor) {
+        hideGhostImmediate(activeGhostEl, activeEditorHost);
+        if (activeEditorHost && activeEditorHost !== editorHost) {
+          activeEditorHost.removeAttribute('data-agy-cp-ghost-host');
+          activeEditorHost.removeAttribute('data-agy-cp-has-lexical-placeholder');
+        }
+        disconnectEditorObserver();
         activeEditor = editor;
+        activeEditorHost = editorHost;
+        isComposing = false;
+        clearPendingEditSuppression();
         cachedMainViewport = null;
         lastGhostKey = '';
-        const editorHost = editor.parentElement;
-        if (editorHost && !editorHost.querySelector('.agy-cp-ghost')) {
-          const ghost = document.createElement('div');
+      } else {
+        activeEditorHost = editorHost;
+      }
+
+      if (editorHost) {
+        syncLexicalPlaceholderMarker(editorHost);
+        let ghost = editorHost.querySelector(':scope > .agy-cp-ghost') || editorHost.querySelector('.agy-cp-ghost');
+        if (!ghost) {
+          ghost = document.createElement('div');
           ghost.className = 'agy-cp-ghost';
           ghost.setAttribute('data-agy-cp', 'ghost');
+          ghost.setAttribute('data-visible', '0');
           editorHost.appendChild(ghost);
-          activeGhostEl = ghost;
-        } else {
-          activeGhostEl = editorHost?.querySelector('.agy-cp-ghost') || null;
         }
+        if (activeGhostEl !== ghost) {
+          activeGhostEl = ghost;
+          lastGhostKey = '';
+          hideGhostImmediate(ghost, editorHost);
+        }
+      } else {
+        activeGhostEl = null;
       }
+      bindEditorObserver(editor, editorHost);
 
       const barHost = findBarStackHost(outer) || outer.parentElement;
       if (barHost) {
@@ -2360,7 +2632,7 @@ export function buildInjectionExpression({
       if (ev.key === 'Tab' && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
         if (isWritingEditor || Date.now() - lastTabAcceptAt < 250) return;
         if (isComposing || isPopupMenuVisible(activeEditor)) return;
-        if (getEditorPlainText(activeEditor) !== '' || hasInlineEditorNodes(activeEditor)) return;
+        if (!isEditorVisuallyEmpty(activeEditor)) return;
         const route = parseRoute();
         if (!route.conversationId || latestState?.conversationId !== route.conversationId) return;
         const predText = latestState?.prediction?.text || '';
@@ -2379,21 +2651,86 @@ export function buildInjectionExpression({
       }
     };
 
-    const onInputOrSelection = () => {
+    const onInputOrSelection = (ev) => {
       if (disposed) return;
+      if (ev && !isEventInEditor(ev)) return;
       updateGhostDisplay();
       if (undoSnapshot && activeEditor && getEditorPlainText(activeEditor) === '') {
         undoSnapshot = null;
       }
     };
 
-    const onCompositionStart = () => {
-      isComposing = true;
-      updateGhostDisplay();
+    const onBeforeInput = (ev) => {
+      if (disposed) return;
+      if (!isEventInEditor(ev)) return;
+      const inputType = String(ev?.inputType || '');
+      if (/^(?:insert|history|format)/i.test(inputType)) {
+        suppressGhostForPendingEdit(220);
+      }
+      scheduleGhostRecheck();
     };
-    const onCompositionEnd = () => {
+
+    const onPaste = (ev) => {
+      if (disposed || isWritingEditor) return;
+      if (!isEventInEditor(ev, { allowDocumentFallback: true })) return;
+      const dt = ev?.clipboardData || null;
+      if (hasTextualTransfer(dt)) {
+        suppressGhostForPendingEdit(260);
+      }
+      scheduleGhostRecheck();
+    };
+
+    const onDrop = (ev) => {
+      if (disposed) return;
+      if (!isEventInEditor(ev, { includeHost: true })) return;
+      const dt = ev?.dataTransfer || null;
+      if (hasTextualTransfer(dt)) {
+        suppressGhostForPendingEdit(260);
+      }
+      scheduleGhostRecheck();
+    };
+
+    const onCut = (ev) => {
+      if (disposed) return;
+      if (!isEventInEditor(ev, { allowDocumentFallback: true })) return;
+      scheduleGhostRecheck();
+    };
+
+    const onCompositionStart = (ev) => {
+      if (disposed) return;
+      if (!isEventInEditor(ev, { allowDocumentFallback: true })) return;
+      isComposing = true;
+      hideGhostImmediate();
+    };
+    const onCompositionUpdate = (ev) => {
+      if (disposed) return;
+      if (!isEventInEditor(ev, { allowDocumentFallback: true })) return;
+      isComposing = true;
+      hideGhostImmediate();
+    };
+    const onCompositionEnd = (ev) => {
+      if (disposed) return;
+      if (!isEventInEditor(ev, { allowDocumentFallback: true })) return;
       isComposing = false;
-      updateGhostDisplay();
+      if (String(ev?.data || '').length > 0) {
+        suppressGhostForPendingEdit(160);
+      } else {
+        updateGhostDisplay();
+      }
+      scheduleGhostRecheck();
+    };
+
+    const onFocusOut = (ev) => {
+      if (disposed) return;
+      if (isComposing && isEventInEditor(ev)) {
+        isComposing = false;
+        updateGhostDisplay();
+      }
+    };
+
+    const onPopState = () => {
+      if (disposed) return;
+      checkRouteChange();
     };
 
     const onDocClick = (ev) => {
@@ -2436,10 +2773,17 @@ export function buildInjectionExpression({
     colorSchemeMedia?.addEventListener?.('change', onColorSchemeChange);
 
     document.addEventListener('keydown', onKeyDown, true);
+    document.addEventListener('beforeinput', onBeforeInput, true);
     document.addEventListener('input', onInputOrSelection, true);
+    document.addEventListener('paste', onPaste, true);
+    document.addEventListener('drop', onDrop, true);
+    document.addEventListener('cut', onCut, true);
     document.addEventListener('compositionstart', onCompositionStart, true);
+    document.addEventListener('compositionupdate', onCompositionUpdate, true);
     document.addEventListener('compositionend', onCompositionEnd, true);
+    document.addEventListener('focusout', onFocusOut, true);
     document.addEventListener('click', onDocClick, false);
+    window.addEventListener('popstate', onPopState);
     window.addEventListener('resize', onWinResize);
 
     let mountTimer = null;
@@ -2465,6 +2809,9 @@ export function buildInjectionExpression({
       }
       if (!externalChange) return;
       domDirty = true;
+      if ((location.pathname || '') !== lastObservedPathname) {
+        checkRouteChange();
+      }
       if (!isMountedHealthy()) {
         scheduleEnsureMounted();
       }
@@ -2518,19 +2865,8 @@ export function buildInjectionExpression({
       }
 
       ensureMounted();
+      checkRouteChange();
       const route = parseRoute();
-      if (route.conversationId !== lastObservedConversationId) {
-        lastObservedConversationId = route.conversationId;
-        lastContentCharCount = -1;
-        cachedMainViewport = null;
-        lastDomScanResult = null;
-        domDirty = true;
-        latestState = null;
-        dismissedPredictionKey = '';
-        undoSnapshot = null;
-        hideBanner();
-        scheduleViewUpdate();
-      }
       const composerCard = findComposerCard(activeEditor);
       const stopBtns = composerCard
         ? Array.from(composerCard.querySelectorAll('button[data-testid="input-cancel-button"], button.agy-stop-button'))
@@ -2622,22 +2958,33 @@ export function buildInjectionExpression({
       disposed = true;
       if (heartbeatTimer) clearTimeout(heartbeatTimer);
       if (pendingBannerTimer) clearTimeout(pendingBannerTimer);
+      if (pendingEditRecheckTimer) clearTimeout(pendingEditRecheckTimer);
       if (mountTimer) clearTimeout(mountTimer);
       if (viewUpdateRaf) cancelAnimationFrame(viewUpdateRaf);
+      if (pendingEditRaf) cancelAnimationFrame(pendingEditRaf);
       stopMenuResizeSync();
+      disconnectEditorObserver();
       observer.disconnect();
       themeObserver.disconnect();
       colorSchemeMedia?.removeEventListener?.('change', onColorSchemeChange);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       document.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('beforeinput', onBeforeInput, true);
       document.removeEventListener('input', onInputOrSelection, true);
+      document.removeEventListener('paste', onPaste, true);
+      document.removeEventListener('drop', onDrop, true);
+      document.removeEventListener('cut', onCut, true);
       document.removeEventListener('compositionstart', onCompositionStart, true);
+      document.removeEventListener('compositionupdate', onCompositionUpdate, true);
       document.removeEventListener('compositionend', onCompositionEnd, true);
+      document.removeEventListener('focusout', onFocusOut, true);
       document.removeEventListener('click', onDocClick, false);
+      window.removeEventListener('popstate', onPopState);
       window.removeEventListener('resize', onWinResize);
       document.documentElement.removeAttribute('data-agy-cp-theme');
       document.querySelectorAll('[data-agy-cp]').forEach((el) => el.remove());
       document.querySelectorAll('[data-agy-cp-ghost-host]').forEach((el) => el.removeAttribute('data-agy-cp-ghost-host'));
+      document.querySelectorAll('[data-agy-cp-has-lexical-placeholder]').forEach((el) => el.removeAttribute('data-agy-cp-has-lexical-placeholder'));
     }
 
     window.__AGY_CP__ = {
