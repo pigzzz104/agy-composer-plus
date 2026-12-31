@@ -1,8 +1,9 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { unlink as fsUnlink, writeFile as fsWriteFile } from 'node:fs/promises';
 import http from 'node:http';
 import { join } from 'node:path';
 import { EXPORTS_DIR, HANDOFFS_DIR } from './paths.mjs';
-import { atomicWriteFileSync, ensureDirSync, pickSaveMarkdownPath } from './platform-helpers.mjs';
+import { atomicWriteFileSync, ensureDirSync, pickSaveMarkdownPath, renameFileWithRetrySync } from './platform-helpers.mjs';
 import {
   buildContextSlice,
   buildConversationTurns,
@@ -161,7 +162,7 @@ export class HandoffRegistry {
       }
       if (tx.sourceTargetId && tid !== tx.sourceTargetId) continue;
       if (tx.sourceConversationId && cid && tx.sourceConversationId === cid) continue;
-      if (tx.targetProject && proj && tx.targetProject !== proj) continue;
+      if (tx.targetProject && proj !== tx.targetProject) continue;
       if (!matched || tx.createdAtMs > matched.createdAtMs) {
         matched = tx;
       }
@@ -171,6 +172,7 @@ export class HandoffRegistry {
       handoffId: matched.handoffId,
       autoFillUntilMs: matched.autoFillUntilMs,
       sourceConversationId: matched.sourceConversationId,
+      targetProject: matched.targetProject,
     };
   }
 
@@ -193,7 +195,8 @@ export class HandoffRegistry {
     if (tx.sourceConversationId && conversationId && conversationId === tx.sourceConversationId) {
       return { ok: false, reason: 'same_conversation' };
     }
-    if (tx.targetProject && project && tx.targetProject !== project) {
+    const proj = String(project || '').trim();
+    if (tx.targetProject && proj !== tx.targetProject) {
       return { ok: false, reason: 'project_mismatch' };
     }
     tx.status = 'claimed';
@@ -443,6 +446,23 @@ export async function startBridgeServer({
         return;
       }
 
+      if (pathname === '/api/prewarm' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const cfg = getConfig();
+        const reason = String(body.reason || 'any').trim().toLowerCase();
+        const allowed =
+          (reason === 'draft' && cfg.features.draftPolish) ||
+          (reason === 'menu' && cfg.features.exportHandoff) ||
+          (reason !== 'draft' && reason !== 'menu' && (cfg.features.draftPolish || cfg.features.exportHandoff || cfg.features.ghostPredict));
+        if (!allowed || typeof helium.prewarmOneShotStandby !== 'function') {
+          sendJson(res, 200, { ok: true, warmed: false, reason: 'disabled' });
+          return;
+        }
+        const prewarmRes = helium.prewarmOneShotStandby() || { warmed: true, reason: 'spawned' };
+        sendJson(res, 200, { ok: true, ...prewarmRes });
+        return;
+      }
+
       if (pathname === '/api/polish' && method === 'POST') {
         const body = await readJsonBody(req);
         const cfg = getConfig();
@@ -460,9 +480,9 @@ export async function startBridgeServer({
         if (cid) {
           const tp = stateTracker.getTranscriptPathFor(cid);
           if (tp) {
-            const recent = await readRecentTranscriptTurns(tp, { maxTailBytes: 128 * 1024, minCompletedTurns: 1 });
+            const recent = await readRecentTranscriptTurns(tp, { maxTailBytes: 64 * 1024, minCompletedTurns: 1 });
             if (recent.ok) {
-              recentContext = buildContextSlice(recent.turns, { maxTurns: 1, maxChars: 600 });
+              recentContext = buildContextSlice(recent.turns, { maxTurns: 1, maxChars: 420 });
             }
           }
         }
@@ -485,8 +505,8 @@ export async function startBridgeServer({
           sendJson(res, 400, { ok: false, error: '当前页面未绑定会话 ID' });
           return;
         }
-        const data = await buildTranscriptExportData(cid, title);
         if (mode === 'copy') {
+          const data = await buildTranscriptExportData(cid, title);
           sendJson(res, 200, {
             ok: true,
             status: 'ready',
@@ -500,6 +520,7 @@ export async function startBridgeServer({
 
         const defaultFileName = `antigravity-${cid.slice(0, 8)}-${formatTimestampCompact()}.md`;
         if (mode === 'save_default') {
+          const data = await buildTranscriptExportData(cid, title);
           ensureDirSync(exportsDir);
           const outPath = join(exportsDir, defaultFileName);
           atomicWriteFileSync(outPath, data.markdown, 'utf8', { platform });
@@ -514,6 +535,8 @@ export async function startBridgeServer({
         }
 
         ensureDirSync(exportsDir);
+        const dataPromise = buildTranscriptExportData(cid, title);
+        dataPromise.catch(() => {});
         const picked = await pickSavePathFn({
           defaultName: defaultFileName,
           initialDir: exportsDir,
@@ -524,6 +547,7 @@ export async function startBridgeServer({
           return;
         }
         if (picked.status === 'unavailable') {
+          await dataPromise;
           sendJson(res, 200, {
             ok: true,
             status: 'unavailable',
@@ -536,6 +560,7 @@ export async function startBridgeServer({
           sendJson(res, 500, { ok: false, error: picked.error || '打开保存对话框失败' });
           return;
         }
+        const data = await dataPromise;
         atomicWriteFileSync(picked.path, data.markdown, 'utf8', { platform });
         sendJson(res, 200, {
           ok: true,
@@ -558,18 +583,32 @@ export async function startBridgeServer({
           return;
         }
         const data = await buildTranscriptExportData(cid, title);
-        const slice = buildHandoffInputSlice(data.turns, { maxChars: 18_000 });
+        const slice = buildHandoffInputSlice(data.turns, { maxChars: 11_000 });
         if (!slice) {
           sendJson(res, 400, { ok: false, error: '当前会话无有效对话内容可交接' });
           return;
         }
         ensureDirSync(handoffsDir);
         const archivePath = join(handoffsDir, `handoff-${cid.slice(0, 8)}-${formatTimestampCompact()}.md`);
-        atomicWriteFileSync(archivePath, data.markdown, 'utf8', { platform });
+        const tmpArchivePath = `${archivePath}.${process.pid}.${Date.now()}.tmp`;
 
-        const raw = await helium.generateHandoff(buildHandoffSummaryPrompt(slice));
+        const llmPromise = helium.generateHandoff(buildHandoffSummaryPrompt(slice));
+        const archivePromise = fsWriteFile(tmpArchivePath, data.markdown, 'utf8').then(() => {
+          renameFileWithRetrySync(tmpArchivePath, archivePath, { platform });
+        });
+
+        let raw;
+        try {
+          [, raw] = await Promise.all([archivePromise, llmPromise]);
+        } catch (err) {
+          await archivePromise.catch(() => {});
+          await fsUnlink(tmpArchivePath).catch(() => {});
+          await fsUnlink(archivePath).catch(() => {});
+          throw err;
+        }
         const summary = sanitizeHandoffOutput(raw.text);
         if (!summary) {
+          await fsUnlink(archivePath).catch(() => {});
           sendJson(res, 502, { ok: false, error: '交接摘要生成失败' });
           return;
         }

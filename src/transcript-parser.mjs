@@ -405,25 +405,112 @@ export function buildPredictContextSlice(turns, { maxChars = 2400 } = {}) {
   return sections.join('\n\n');
 }
 
-export function buildHandoffInputSlice(turns, { maxChars = 18_000 } = {}) {
-  if (!Array.isArray(turns) || turns.length === 0) return '';
-  const chosen = [];
-  if (turns.length <= 8) {
-    chosen.push(...turns);
+function formatHandoffTurnBlock(turn, { turnBudget, preferFinalAssistant = true }) {
+  const header = `[第 ${turn.index} 轮]`;
+  const userText = String(turn.user || '').trim();
+  const asstFull = String(turn.assistant || '').trim();
+  const asstFinal = String(turn.finalAssistant || '').trim();
+  const bodyBudget = Math.max(120, turnBudget - header.length - 16);
+
+  // 若用户原文与完整回复在轮次预算内可直接完整保留，绝不截断
+  if (userText.length + asstFull.length <= bodyBudget) {
+    const lines = [header];
+    if (userText) lines.push(`用户: ${userText}`);
+    if (asstFull) lines.push(`助手: ${asstFull}`);
+    return lines.join('\n');
+  }
+
+  const asstSource = preferFinalAssistant && asstFinal && userText.length + asstFull.length > bodyBudget ? asstFinal : asstFull;
+  if (userText.length + asstSource.length <= bodyBudget) {
+    const lines = [header];
+    if (userText) lines.push(`用户: ${userText}`);
+    if (asstSource) lines.push(`助手: ${asstSource}`);
+    return lines.join('\n');
+  }
+
+  let uLim = 0;
+  let aLim = 0;
+  if (userText && asstSource) {
+    const minShare = Math.min(240, Math.floor(bodyBudget * 0.35));
+    const proportionalUser = Math.round((bodyBudget * userText.length) / (userText.length + asstSource.length));
+    uLim = Math.max(minShare, Math.min(userText.length, bodyBudget - minShare, proportionalUser));
+    aLim = Math.max(120, bodyBudget - uLim - 8);
+  } else if (userText) {
+    uLim = bodyBudget;
   } else {
-    chosen.push(turns[0], turns[1], ...turns.slice(-6));
+    aLim = bodyBudget;
   }
-  const seen = new Set();
-  const blocks = [];
-  for (const turn of chosen) {
-    if (seen.has(turn.index)) continue;
-    seen.add(turn.index);
-    const lines = [`[第 ${turn.index} 轮]`];
-    if (turn.user) lines.push(`用户: ${truncateMiddle(turn.user, 1200)}`);
-    if (turn.assistant) lines.push(`助手: ${truncateMiddle(turn.assistant, 2400)}`);
-    blocks.push(lines.join('\n'));
+
+  const lines = [header];
+  if (userText) lines.push(`用户: ${truncateMiddle(userText, uLim)}`);
+  if (asstSource) lines.push(`助手: ${truncateMiddle(asstSource, aLim, 0.55)}`);
+  return lines.join('\n');
+}
+
+export function buildHandoffInputSlice(turns, { maxChars = 11_000 } = {}) {
+  if (!Array.isArray(turns) || turns.length === 0) return '';
+  const substantive = turns.filter((t) => !isControlCommandTurn(t) && (t.assistant || t.user));
+  const pool = substantive.length > 0 ? substantive : turns;
+  const totalBudget = Math.max(1200, Number(maxChars) || 11_000);
+  const picked = new Map();
+  let remaining = totalBudget;
+
+  const tryAdd = (turn, maxTurnBudget, preferFinalAssistant = true) => {
+    if (!turn || picked.has(turn.index) || remaining < 200) return false;
+    const budget = Math.min(remaining, Math.max(200, maxTurnBudget));
+    const block = formatHandoffTurnBlock(turn, {
+      turnBudget: budget,
+      preferFinalAssistant,
+    });
+    if (block.length > remaining && picked.size > 0) return false;
+    const finalBlock = block.length > remaining ? truncateMiddle(block, remaining, 0.45) : block;
+    picked.set(turn.index, finalBlock);
+    remaining = Math.max(0, remaining - finalBlock.length - 2);
+    return true;
+  };
+
+  const n = pool.length;
+  const fullBlockLen = (t) => {
+    if (!t) return 0;
+    const u = String(t.user || '').trim();
+    const a = String(t.assistant || '').trim();
+    return 16 + (u ? u.length + 5 : 0) + (a ? a.length + 5 : 0);
+  };
+  const latestFullLen = fullBlockLen(pool[n - 1]);
+  const penFullLen = n >= 2 ? fullBlockLen(pool[n - 2]) : 0;
+
+  // 若最近两轮合计未超可用预算，按实际长度完整保留
+  const reserveForFirst = n >= 3 ? Math.min(1200, Math.floor(totalBudget * 0.14)) : 0;
+  const recentPairCap = totalBudget - reserveForFirst;
+  let latestMax;
+  let penMax;
+  if (latestFullLen + penFullLen + 2 <= recentPairCap) {
+    latestMax = latestFullLen + 16;
+    penMax = penFullLen + 16;
+  } else if (n === 1) {
+    latestMax = totalBudget;
+    penMax = 0;
+  } else {
+    const share = latestFullLen / Math.max(1, latestFullLen + penFullLen);
+    latestMax = Math.max(Math.floor(recentPairCap * 0.45), Math.min(latestFullLen + 16, Math.floor(recentPairCap * Math.max(0.5, share))));
+    penMax = Math.max(200, recentPairCap - latestMax - 2);
   }
-  return truncateMiddle(blocks.join('\n\n'), maxChars);
+
+  tryAdd(pool[n - 1], latestMax, true);
+  if (n >= 2) {
+    tryAdd(pool[n - 2], penMax, true);
+  }
+  if (n >= 3) {
+    tryAdd(pool[0], Math.max(1200, Math.floor(totalBudget * 0.18)), true);
+  }
+  for (let i = n - 3; i >= 1 && picked.size < 8 && remaining >= 420; i--) {
+    tryAdd(pool[i], Math.min(remaining, 1500), true);
+  }
+
+  return Array.from(picked.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map((entry) => entry[1])
+    .join('\n\n');
 }
 
 export function formatHandoffMessage({

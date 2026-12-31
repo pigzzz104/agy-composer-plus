@@ -1,4 +1,4 @@
-export const BUNDLE_VERSION = '1.5.3';
+export const BUNDLE_VERSION = '1.5.4';
 
 const PAGE_CSS = `
 :root,
@@ -607,11 +607,17 @@ export function buildInjectionExpression({
     let lastContentCharCount = -1;
     let lastObservedConversationId = '';
     let lastObservedPathname = location.pathname || '';
+    let routeChangedAtMs = 0;
     let lastTabAcceptAt = 0;
     let isWritingEditor = false;
+    let isSyntheticCommandDispatch = false;
+    let userEditVersion = 0;
     let pendingEditSuppressUntil = 0;
     let pendingEditRecheckTimer = null;
     let pendingEditRaf = 0;
+    let prewarmDebounceTimer = null;
+    let lastPrewarmSentAtMs = 0;
+    let handoffWatch = null;
     let polishBusy = false;
     let handoffBusy = false;
     let exportBusy = false;
@@ -1029,23 +1035,77 @@ export function buildInjectionExpression({
       await waitEditorCommit(35);
     }
 
+    function waitUntilEditorMatches(editor, targetCmp, maxWaitMs = 60, abortCheck = null) {
+      return new Promise((resolve) => {
+        const deadline = Date.now() + Math.max(20, Number(maxWaitMs) || 60);
+        const check = () => {
+          if (disposed || !editor || !editor.isConnected) {
+            resolve(false);
+            return;
+          }
+          if (typeof abortCheck === 'function' && abortCheck()) {
+            resolve(false);
+            return;
+          }
+          if (normalizeCompareText(getEditorPlainText(editor)) === targetCmp) {
+            resolve(true);
+            return;
+          }
+          if (Date.now() >= deadline) {
+            resolve(false);
+            return;
+          }
+          requestAnimationFrame(() => {
+            if (disposed || !editor || !editor.isConnected) {
+              resolve(false);
+              return;
+            }
+            if (typeof abortCheck === 'function' && abortCheck()) {
+              resolve(false);
+              return;
+            }
+            if (normalizeCompareText(getEditorPlainText(editor)) === targetCmp) {
+              resolve(true);
+              return;
+            }
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) {
+              resolve(false);
+              return;
+            }
+            setTimeout(check, Math.min(14, remaining));
+          });
+        };
+        requestAnimationFrame(check);
+      });
+    }
+
     async function replaceEditorTextSafely(editor, targetText) {
       if (!editor || isWritingEditor) return { ok: false, restored: false };
       const normalizedTarget = String(targetText || '').replace(/\\r\\n/g, '\\n').trim();
       const targetCmp = normalizeCompareText(normalizedTarget);
       const beforeText = getEditorPlainText(editor);
       const beforeCmp = normalizeCompareText(beforeText);
+      const startEditVersion = userEditVersion;
+      const hasUserIntervened = () =>
+        disposed ||
+        userEditVersion !== startEditVersion ||
+        activeEditor !== editor ||
+        !editor.isConnected;
       isWritingEditor = true;
       hideGhostImmediate();
 
       try {
         const tryPasteSingle = async (text) => {
+          if (hasUserIntervened()) return false;
+          const expectedCmp = normalizeCompareText(text);
           if (getEditorPlainText(editor) !== '') {
             await selectAllForLexical(editor);
           } else {
             editor.focus();
-            await waitEditorCommit(20);
+            await new Promise((r) => requestAnimationFrame(() => r()));
           }
+          if (hasUserIntervened()) return false;
           try {
             const dt = new DataTransfer();
             dt.setData('text/plain', text);
@@ -1054,32 +1114,43 @@ export function buildInjectionExpression({
               bubbles: true,
               cancelable: true,
             });
-            editor.dispatchEvent(pasteEv);
+            isSyntheticCommandDispatch = true;
+            try {
+              editor.dispatchEvent(pasteEv);
+            } finally {
+              isSyntheticCommandDispatch = false;
+            }
           } catch {
             return false;
           }
-          await waitEditorCommit(60);
-          return normalizeCompareText(getEditorPlainText(editor)) === normalizeCompareText(text);
+          return await waitUntilEditorMatches(editor, expectedCmp, 60, hasUserIntervened);
         };
 
         const tryInsertFallback = async (text) => {
+          if (hasUserIntervened()) return false;
+          const expectedCmp = normalizeCompareText(text);
           if (getEditorPlainText(editor) !== '') {
             await selectAllForLexical(editor);
           } else {
             editor.focus();
-            await waitEditorCommit(20);
+            await new Promise((r) => requestAnimationFrame(() => r()));
           }
+          if (hasUserIntervened()) return false;
           try {
-            document.execCommand('insertText', false, text);
+            isSyntheticCommandDispatch = true;
+            try {
+              document.execCommand('insertText', false, text);
+            } finally {
+              isSyntheticCommandDispatch = false;
+            }
           } catch {
             return false;
           }
-          await waitEditorCommit(50);
-          return normalizeCompareText(getEditorPlainText(editor)) === normalizeCompareText(text);
+          return await waitUntilEditorMatches(editor, expectedCmp, 50, hasUserIntervened);
         };
 
         let ok = await tryPasteSingle(normalizedTarget);
-        if (!ok && normalizeCompareText(getEditorPlainText(editor)) === beforeCmp) {
+        if (!ok && !hasUserIntervened() && normalizeCompareText(getEditorPlainText(editor)) === beforeCmp) {
           ok = await tryInsertFallback(normalizedTarget);
         }
 
@@ -1088,12 +1159,18 @@ export function buildInjectionExpression({
           return { ok: true, restored: false };
         }
 
+        if (hasUserIntervened()) {
+          return { ok: false, restored: false };
+        }
+
         const currentAfterCmp = normalizeCompareText(getEditorPlainText(editor));
         let restored = currentAfterCmp === beforeCmp;
-        if (!restored && beforeText) {
+        if (!restored && beforeText && !hasUserIntervened()) {
           restored = await tryPasteSingle(beforeText);
         }
-        placeCaretAtEnd(editor);
+        if (!hasUserIntervened()) {
+          placeCaretAtEnd(editor);
+        }
         return { ok: false, restored };
       } finally {
         isWritingEditor = false;
@@ -2013,6 +2090,48 @@ export function buildInjectionExpression({
       return !hasMessages;
     }
 
+    function requestPrewarm(reason) {
+      if (disposed || consecutiveFailures >= 3) return;
+      if (reason === 'draft' && config?.features?.draftPolish === false) return;
+      if (reason === 'menu' && config?.features?.exportHandoff === false) return;
+      const now = Date.now();
+      if (now - lastPrewarmSentAtMs < 8000) return;
+      lastPrewarmSentAtMs = now;
+      void apiFetch('/api/prewarm', {
+        method: 'POST',
+        body: { reason },
+        timeoutMs: 2500,
+      }).catch(() => {});
+    }
+
+    function scheduleDraftPrewarm() {
+      if (disposed || config?.features?.draftPolish === false || polishBusy) return;
+      if (!activeEditor) return;
+      const text = getEditorPlainText(activeEditor);
+      if (text.length < 4) return;
+      if (Date.now() - lastPrewarmSentAtMs < 8000) return;
+      if (prewarmDebounceTimer) return;
+      prewarmDebounceTimer = setTimeout(() => {
+        prewarmDebounceTimer = null;
+        if (disposed || !activeEditor) return;
+        if (getEditorPlainText(activeEditor).length >= 4) {
+          requestPrewarm('draft');
+        }
+      }, 320);
+    }
+
+    function nudgeHeartbeat(delayMs = 180) {
+      if (disposed || document.hidden) return;
+      if (heartbeatTimer) {
+        clearTimeout(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+      heartbeatTimer = setTimeout(() => {
+        heartbeatTimer = null;
+        void sendHeartbeat();
+      }, Math.max(40, delayMs));
+    }
+
     async function handleHandoffToNewChat() {
       if (handoffBusy) return;
       const route = parseRoute();
@@ -2044,6 +2163,7 @@ export function buildInjectionExpression({
           );
           return;
         }
+        const sourceEditor = activeEditor;
         const clicked = clickNewConversationControl(route.project);
         if (clicked) {
           await apiFetch('/api/handoff/activate', {
@@ -2051,6 +2171,15 @@ export function buildInjectionExpression({
             body: { handoffId: res.handoffId, targetId: BOOT.targetId },
             timeoutMs: 4000,
           }).catch(() => {});
+          handoffWatch = {
+            handoffId: res.handoffId,
+            sourceConversationId: route.conversationId,
+            targetProject: route.project,
+            sourceEditor,
+            untilMs: Date.now() + 10_000,
+            leftSourceAtMs: 0,
+          };
+          nudgeHeartbeat(200);
           showBanner(copied ? '交接摘要已生成并复制，正在切入新对话自动填入...' : '交接摘要已生成，正在切入新对话自动填入...', [], 6000);
         } else {
           showBanner(
@@ -2128,29 +2257,58 @@ export function buildInjectionExpression({
 
     async function tryAutoClaimPendingHandoff(pending) {
       if (!pending?.handoffId || claimingHandoffId === pending.handoffId) return;
-      if (!activeEditor || getEditorPlainText(activeEditor) !== '' || hasStructuredDraftNodes(activeEditor)) return;
-      if (!isEmptyNewConversationPage()) return;
+      if (!activeEditor || !activeEditor.isConnected || !isEditorVisuallyEmpty(activeEditor) || hasStructuredDraftNodes(activeEditor)) return;
       const route = parseRoute();
       if (pending.sourceConversationId && route.conversationId === pending.sourceConversationId) return;
+      if (pending.targetProject && route.project !== pending.targetProject) return;
+      const matchedWatch = handoffWatch && handoffWatch.handoffId === pending.handoffId ? handoffWatch : null;
+      if (matchedWatch) {
+        if (matchedWatch.targetProject && route.project !== matchedWatch.targetProject) return;
+        const leftSource =
+          matchedWatch.leftSourceAtMs > 0 ||
+          (Boolean(route.conversationId) && route.conversationId !== matchedWatch.sourceConversationId) ||
+          (!route.conversationId && activeEditor !== matchedWatch.sourceEditor);
+        if (!leftSource) return;
+      }
+      if (!isEmptyNewConversationPage()) return;
+
       const editorBefore = activeEditor;
+      const routeKeyBefore = route.conversationId + '|' + route.project;
       claimingHandoffId = pending.handoffId;
       try {
+        const settleElapsed = Date.now() - routeChangedAtMs;
+        if (settleElapsed < 140) {
+          await new Promise((r) => setTimeout(r, Math.max(40, 140 - settleElapsed)));
+        }
+        const routeReady = parseRoute();
+        const readySafe =
+          !disposed &&
+          activeEditor === editorBefore &&
+          activeEditor.isConnected &&
+          routeReady.conversationId + '|' + routeReady.project === routeKeyBefore &&
+          isEditorVisuallyEmpty(activeEditor) &&
+          !hasStructuredDraftNodes(activeEditor) &&
+          isEmptyNewConversationPage();
+        if (!readySafe) return;
+
         const claimRes = await apiFetch('/api/handoff/claim', {
           method: 'POST',
           body: {
             handoffId: pending.handoffId,
             targetId: BOOT.targetId,
-            conversationId: route.conversationId,
-            project: route.project,
+            conversationId: routeReady.conversationId,
+            project: routeReady.project,
           },
           timeoutMs: 5000,
         });
         if (!claimRes.ok || !claimRes.text) return;
         const routeAfter = parseRoute();
         const stillEmptyAndSafe =
+          !disposed &&
           activeEditor === editorBefore &&
-          routeAfter.conversationId === route.conversationId &&
-          getEditorPlainText(activeEditor) === '' &&
+          activeEditor.isConnected &&
+          routeAfter.conversationId + '|' + routeAfter.project === routeKeyBefore &&
+          isEditorVisuallyEmpty(activeEditor) &&
           !hasStructuredDraftNodes(activeEditor) &&
           isEmptyNewConversationPage();
         if (!stillEmptyAndSafe) {
@@ -2168,6 +2326,9 @@ export function buildInjectionExpression({
           body: { handoffId: pending.handoffId, targetId: BOOT.targetId, ok: wr.ok },
           timeoutMs: 5000,
         }).catch(() => {});
+        if (handoffWatch && handoffWatch.handoffId === pending.handoffId) {
+          handoffWatch = null;
+        }
         if (wr.ok) {
           showBanner('交接摘要已自动填入新对话，请确认后发送', [], 4500);
         } else {
@@ -2398,9 +2559,15 @@ export function buildInjectionExpression({
           }
         }
         if (!relevant) return;
+        if (!isWritingEditor) {
+          userEditVersion += 1;
+        }
         if (activeEditor && !isEditorVisuallyEmpty(activeEditor)) {
           clearPendingEditSuppression();
           hideGhostImmediate();
+          if (!isWritingEditor) {
+            scheduleDraftPrewarm();
+          }
         } else {
           updateGhostDisplay();
         }
@@ -2422,6 +2589,7 @@ export function buildInjectionExpression({
       const route = parseRoute();
       if (route.conversationId === lastObservedConversationId) return false;
       lastObservedConversationId = route.conversationId;
+      routeChangedAtMs = Date.now();
       lastContentCharCount = -1;
       cachedMainViewport = null;
       lastDomScanResult = null;
@@ -2433,6 +2601,14 @@ export function buildInjectionExpression({
       clearPendingEditSuppression();
       hideBanner();
       hideGhostImmediate();
+      if (handoffWatch) {
+        if (Date.now() > handoffWatch.untilMs) {
+          handoffWatch = null;
+        } else if (route.conversationId !== handoffWatch.sourceConversationId) {
+          handoffWatch.leftSourceAtMs = handoffWatch.leftSourceAtMs || Date.now();
+          nudgeHeartbeat(160);
+        }
+      }
       scheduleViewUpdate();
       return true;
     }
@@ -2572,6 +2748,7 @@ export function buildInjectionExpression({
               activeMenu?.setAttribute('data-open', '1');
               activeSplit?.setAttribute('data-menu-open', '1');
               startMenuResizeSync();
+              requestPrewarm('menu');
             }
           });
 
@@ -2616,6 +2793,14 @@ export function buildInjectionExpression({
       }
 
       if (!activeEditor || document.activeElement !== activeEditor) return;
+      if (
+        !ev.altKey &&
+        !ev.ctrlKey &&
+        !ev.metaKey &&
+        (String(ev.key || '').length === 1 || ev.key === 'Backspace' || ev.key === 'Delete' || ev.key === 'Enter')
+      ) {
+        userEditVersion += 1;
+      }
       const ghostVisible = activeGhostEl?.getAttribute('data-visible') === '1';
       if (!ghostVisible) return;
 
@@ -2654,7 +2839,13 @@ export function buildInjectionExpression({
     const onInputOrSelection = (ev) => {
       if (disposed) return;
       if (ev && !isEventInEditor(ev)) return;
+      if (!isSyntheticCommandDispatch && (!isWritingEditor || ev?.isTrusted === true)) {
+        userEditVersion += 1;
+      }
       updateGhostDisplay();
+      if (!isWritingEditor) {
+        scheduleDraftPrewarm();
+      }
       if (undoSnapshot && activeEditor && getEditorPlainText(activeEditor) === '') {
         undoSnapshot = null;
       }
@@ -2663,6 +2854,9 @@ export function buildInjectionExpression({
     const onBeforeInput = (ev) => {
       if (disposed) return;
       if (!isEventInEditor(ev)) return;
+      if (!isSyntheticCommandDispatch && (!isWritingEditor || ev?.isTrusted === true)) {
+        userEditVersion += 1;
+      }
       const inputType = String(ev?.inputType || '');
       if (/^(?:insert|history|format)/i.test(inputType)) {
         suppressGhostForPendingEdit(220);
@@ -2671,8 +2865,16 @@ export function buildInjectionExpression({
     };
 
     const onPaste = (ev) => {
-      if (disposed || isWritingEditor) return;
+      if (disposed) return;
       if (!isEventInEditor(ev, { allowDocumentFallback: true })) return;
+      if (isSyntheticCommandDispatch) return;
+      if (isWritingEditor) {
+        if (ev?.isTrusted === true) {
+          userEditVersion += 1;
+        }
+        return;
+      }
+      userEditVersion += 1;
       const dt = ev?.clipboardData || null;
       if (hasTextualTransfer(dt)) {
         suppressGhostForPendingEdit(260);
@@ -2683,6 +2885,7 @@ export function buildInjectionExpression({
     const onDrop = (ev) => {
       if (disposed) return;
       if (!isEventInEditor(ev, { includeHost: true })) return;
+      userEditVersion += 1;
       const dt = ev?.dataTransfer || null;
       if (hasTextualTransfer(dt)) {
         suppressGhostForPendingEdit(260);
@@ -2693,12 +2896,14 @@ export function buildInjectionExpression({
     const onCut = (ev) => {
       if (disposed) return;
       if (!isEventInEditor(ev, { allowDocumentFallback: true })) return;
+      userEditVersion += 1;
       scheduleGhostRecheck();
     };
 
     const onCompositionStart = (ev) => {
       if (disposed) return;
       if (!isEventInEditor(ev, { allowDocumentFallback: true })) return;
+      userEditVersion += 1;
       isComposing = true;
       hideGhostImmediate();
     };
@@ -2939,6 +3144,10 @@ export function buildInjectionExpression({
         }
       } finally {
         if (!disposed) {
+          if (handoffWatch && Date.now() > handoffWatch.untilMs) {
+            handoffWatch = null;
+          }
+          const waitingHandoff = Boolean(handoffWatch && Date.now() <= handoffWatch.untilMs);
           const waitingPrediction =
             latestState?.phase === 'idle' &&
             !latestState?.prediction &&
@@ -2947,7 +3156,7 @@ export function buildInjectionExpression({
             Date.now() - latestState.lastFinishedAtMs < 6000;
           const nextMs = consecutiveFailures >= 3
             ? 5000
-            : (waitingPrediction ? 450 : (latestState?.phase === 'running' ? 700 : 2200));
+            : (waitingHandoff ? 250 : (waitingPrediction ? 450 : (latestState?.phase === 'running' ? 700 : 2200)));
           heartbeatTimer = setTimeout(() => void sendHeartbeat(), nextMs);
         }
       }
@@ -2959,9 +3168,11 @@ export function buildInjectionExpression({
       if (heartbeatTimer) clearTimeout(heartbeatTimer);
       if (pendingBannerTimer) clearTimeout(pendingBannerTimer);
       if (pendingEditRecheckTimer) clearTimeout(pendingEditRecheckTimer);
+      if (prewarmDebounceTimer) clearTimeout(prewarmDebounceTimer);
       if (mountTimer) clearTimeout(mountTimer);
       if (viewUpdateRaf) cancelAnimationFrame(viewUpdateRaf);
       if (pendingEditRaf) cancelAnimationFrame(pendingEditRaf);
+      handoffWatch = null;
       stopMenuResizeSync();
       disconnectEditorObserver();
       observer.disconnect();

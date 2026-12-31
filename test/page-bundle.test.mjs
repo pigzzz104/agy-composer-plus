@@ -16,6 +16,7 @@ function createMockDomEnv({
   let nextPrediction = predictionText ? { text: predictionText, turnEpoch: 1 } : null;
   let currentConvId = conversationId;
   let heartbeatCount = 0;
+  const prewarmReasons = [];
 
   function notifyObservers(mutation) {
     for (const obs of activeObservers) {
@@ -529,6 +530,7 @@ function createMockDomEnv({
       this.type = type;
       this.bubbles = Boolean(init.bubbles);
       this.cancelable = Boolean(init.cancelable);
+      this.isTrusted = init.isTrusted ?? false;
       this.defaultPrevented = false;
       this.clipboardData = init.clipboardData || null;
       this.dataTransfer = init.dataTransfer || null;
@@ -595,6 +597,11 @@ function createMockDomEnv({
       };
     },
     async fetch(url, opts = {}) {
+      if (String(url).endsWith('/api/prewarm')) {
+        const body = JSON.parse(opts.body || '{}');
+        prewarmReasons.push(String(body.reason || ''));
+        return { ok: true, status: 200, async json() { return { ok: true, warmed: true, reason: 'spawned' }; } };
+      }
       if (String(url).endsWith('/api/heartbeat')) {
         heartbeatCount += 1;
         const body = JSON.parse(opts.body || '{}');
@@ -697,6 +704,7 @@ function createMockDomEnv({
       nextPrediction = pred;
     },
     getHeartbeatCount: () => heartbeatCount,
+    getPrewarmReasons: () => [...prewarmReasons],
     getListeners: () => listeners,
     getWinListeners: () => winListeners,
   };
@@ -902,17 +910,58 @@ test('Tab 采纳补全在异步写入提交完成前即隐藏补全，且外部�
   }
 });
 
-test('CSS 规则包含基于原生 Lexical placeholder 的零帧防重叠兜底且版本号递增', () => {
+test('输入草稿与展开菜单按意图触发 /api/prewarm 预热，且版本号递增为 1.5.4', async () => {
   const env = createMockDomEnv();
   try {
     env.mountBundle();
+    await env.flushMicrotasksAndRafs();
+
+    // 输入达到 4 字符触发草稿预热
+    env.setLexicalContent('帮我润色一下这段需求');
+    await env.flushMicrotasksAndRafs();
+    await new Promise((r) => setTimeout(r, 380));
+    await env.flushMicrotasksAndRafs();
+    assert.deepEqual(env.getPrewarmReasons(), ['draft']);
+
     const styleEl = env.doc.head.querySelector('style[data-agy-cp="style"]');
     assert.ok(styleEl);
-    assert.equal(BUNDLE_VERSION, '1.5.3');
+    assert.equal(BUNDLE_VERSION, '1.5.4');
     assert.match(
       styleEl.textContent,
       /\[data-agy-cp-ghost-host="1"\]\[data-agy-cp-has-lexical-placeholder="1"\]:not\(:has\(\[data-lexical-placeholder="true"\]\)\)\s+\.agy-cp-ghost/
     );
+  } finally {
+    env.disposeBundle();
+  }
+});
+
+test('execCommand insertText 同步触发 isTrusted=true 的 beforeinput/input 时，fallback 写入仍判定成功', async () => {
+  const env = createMockDomEnv();
+  try {
+    env.doc.execCommand = (cmd, _ui, value) => {
+      if (cmd !== 'insertText') return false;
+      env.editor.dispatchEvent(new env.MockEvent('beforeinput', { inputType: 'insertText', isTrusted: true, bubbles: true }));
+      env.setLexicalContent(String(value || ''));
+      env.editor.dispatchEvent(new env.MockEvent('input', { inputType: 'insertText', isTrusted: true, bubbles: true }));
+      return true;
+    };
+
+    env.mountBundle();
+    await env.flushMicrotasksAndRafs();
+    const ghost = env.getGhostEl();
+    assert.equal(ghost.getAttribute('data-visible'), '1');
+
+    // 不注册 paste 处理器，迫使 Tab 采纳走 execCommand('insertText') fallback
+    env.editor.focus();
+    env.editor.dispatchEvent(new env.MockEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+
+    for (let i = 0; i < 12; i++) {
+      env.flushRafs();
+      await new Promise((r) => setTimeout(r, 15));
+    }
+
+    assert.equal(env.editor.textContent, '继续检查样稿的尾注和脚注排版。');
+    assert.equal(ghost.getAttribute('data-visible'), '0');
   } finally {
     env.disposeBundle();
   }

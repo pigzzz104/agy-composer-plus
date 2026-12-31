@@ -6,6 +6,7 @@ import test from 'node:test';
 import {
   buildContextSlice,
   buildConversationTurns,
+  buildHandoffInputSlice,
   buildPredictContextSlice,
   extractCleanUserText,
   formatCleanMarkdown,
@@ -117,4 +118,56 @@ test('readRecentTranscriptTurns 尾部读取大日志准确提取最新轮次并
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('buildHandoffInputSlice 按优先级分配预算，长对话下完整保留最近两轮修正与结论以及首轮目标', () => {
+  const records = [];
+  for (let i = 1; i <= 12; i++) {
+    const uText = i === 1
+      ? '初始核心目标：重构自动补全与润色提速链路。' + '背景说明。'.repeat(180)
+      : i === 11
+        ? '倒数第二轮关键修正：禁止复用已写过草稿的 CLI 会话，必须保持一次性隔离。'
+        : i === 12
+          ? '最后一轮待办：验证交接快速领取与并行落盘后提交。'
+          : `第 ${i} 轮常规讨论。` + '过程细节。'.repeat(220);
+    const aText = i === 11
+      ? '已确认接受倒数第二轮修正，改为仅预热空白进程。'
+      : i === 12
+        ? '最新结论：单测全绿，等待最终复核。'
+        : `第 ${i} 轮回复内容。` + '日志细节。'.repeat(300);
+    records.push({ source: 'USER_EXPLICIT', type: 'USER_INPUT', content: `<USER_REQUEST>\n${uText}\n</USER_REQUEST>` });
+    records.push({ source: 'MODEL', type: 'PLANNER_RESPONSE', content: aText });
+  }
+  const turns = buildConversationTurns(records);
+  const slice = buildHandoffInputSlice(turns, { maxChars: 6500 });
+  assert.ok(slice.length <= 6500, `slice length ${slice.length} exceeded 6500`);
+  assert.match(slice, /初始核心目标：重构自动补全与润色提速链路/);
+  assert.match(slice, /倒数第二轮关键修正：禁止复用已写过草稿的 CLI 会话/);
+  assert.match(slice, /已确认接受倒数第二轮修正/);
+  assert.match(slice, /最后一轮待办：验证交接快速领取与并行落盘后提交/);
+  assert.match(slice, /最新结论：单测全绿，等待最终复核/);
+
+  // 单轮超 1400 字且关键约束位于正文中部时，总预算充足下不得误截断
+  const midConstraintUser = `${'前置需求背景说明。'.repeat(85)}【核心红线：禁止提交到远端分支】${'后续细节补充说明。'.repeat(85)}`;
+  assert.ok(midConstraintUser.length > 1400);
+  const singleTurns = buildConversationTurns([
+    { source: 'USER_EXPLICIT', type: 'USER_INPUT', content: `<USER_REQUEST>\n${midConstraintUser}\n</USER_REQUEST>` },
+    { source: 'MODEL', type: 'PLANNER_RESPONSE', content: '已收到并遵守全部约束。' },
+  ]);
+  const singleSlice = buildHandoffInputSlice(singleTurns, { maxChars: 11_000 });
+  assert.match(singleSlice, /【核心红线：禁止提交到远端分支】/);
+  assert.ok(singleSlice.includes(midConstraintUser));
+
+  // 两轮且前轮很短、最新轮 8000 字时，总预算 11000 足以完整保留，不得误截断
+  const long8kUser = `${'前段需求说明。'.repeat(550)}【中部红线：保留现有接口】${'后段验收细则。'.repeat(550)}`;
+  assert.ok(long8kUser.length > 7500);
+  const twoTurns = buildConversationTurns([
+    { source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>\n先看一下仓库\n</USER_REQUEST>' },
+    { source: 'MODEL', type: 'PLANNER_RESPONSE', content: '已查看完毕。' },
+    { source: 'USER_EXPLICIT', type: 'USER_INPUT', content: `<USER_REQUEST>\n${long8kUser}\n</USER_REQUEST>` },
+    { source: 'MODEL', type: 'PLANNER_RESPONSE', content: '明白，按此执行。' },
+  ]);
+  const twoSlice = buildHandoffInputSlice(twoTurns, { maxChars: 11_000 });
+  assert.ok(twoSlice.includes('【中部红线：保留现有接口】'));
+  assert.ok(twoSlice.includes(long8kUser));
 });

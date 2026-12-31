@@ -337,3 +337,64 @@ test('预热备用进程异步 ENOENT 触发安全降级与退避，且 dispose 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('收到 result 立即返回不阻塞等待子进程退出，且 dispose 完整等待全部后台清理与丢弃 standby 完成', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cp-async-clean-'));
+  try {
+    const ledger = new SessionLedger({
+      ledgerFile: join(dir, 'ledger.json'),
+      lockFile: join(dir, 'ledger.lock'),
+    });
+    const spawnedArgs = [];
+    let terminateFinishedCount = 0;
+
+    const manager = new HeliumInferenceManager({
+      workerCwd: join(dir, 'cwd'),
+      ledger,
+      spawnAgyFn: (args, opts) => {
+        spawnedArgs.push(args);
+        if (opts.task === 'clean') {
+          const c = new EventEmitter();
+          c.stdout = new PassThrough();
+          c.stderr = new PassThrough();
+          c.stdin = new PassThrough();
+          setImmediate(() => {
+            c.exitCode = 0;
+            c.emit('exit', 0);
+          });
+          return c;
+        }
+        return createMockChild(`async-cid-${spawnedArgs.length}`, () => '极速返回结果');
+      },
+      terminateFn: async (child) => {
+        await new Promise((r) => setTimeout(r, 120));
+        terminateFinishedCount += 1;
+        child.kill();
+      },
+    });
+
+    const w1 = manager.prewarmOneShotStandby();
+    assert.equal(w1.warmed, true);
+    const w2 = manager.prewarmOneShotStandby();
+    assert.equal(w2.reason, 'already_warm');
+
+    const t0 = Date.now();
+    const res = await manager.runIsolatedOneShot('测试润色', { task: 'polish', rewarm: false });
+    const elapsedMs = Date.now() - t0;
+    assert.equal(res.text, '极速返回结果');
+    assert.ok(elapsedMs < 100, `Expected immediate resolve before 120ms terminate, got ${elapsedMs}ms`);
+    assert.equal(terminateFinishedCount, 0);
+    assert.equal(spawnedArgs.some((a) => a.includes('--mode')), false);
+
+    // 启动第二个 standby 并在丢弃过程中立刻调用 dispose，验证不会遗漏在途后台清理
+    const w3 = manager.prewarmOneShotStandby({ force: true });
+    assert.equal(w3.warmed, true);
+    void manager.discardStandbyIfUnused();
+    await manager.dispose();
+
+    assert.equal(terminateFinishedCount, 2);
+    assert.equal(ledger.listAll().length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

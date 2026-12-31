@@ -107,6 +107,8 @@ test('交接事务按窗口隔离、激活后单目标原子领取、防并发�
   assert.equal(reg.activate({ handoffId: txB.handoffId, targetId: 'target-2' }).ok, true);
 
   assert.equal(reg.peekForTarget({ targetId: 'target-1', conversationId: 'conv-old', project: 'proj-A' }), null);
+  assert.equal(reg.peekForTarget({ targetId: 'target-1', conversationId: 'conv-new', project: '' }), null);
+  assert.equal(reg.claim({ handoffId: tx.handoffId, targetId: 'target-1', conversationId: 'conv-new', project: '' }).reason, 'project_mismatch');
   assert.equal(reg.peekForTarget({ targetId: 'target-1', conversationId: 'conv-new', project: 'proj-A' })?.handoffId, tx.handoffId);
   assert.equal(reg.peekForTarget({ targetId: 'target-2', conversationId: 'conv-new-b', project: 'proj-B' })?.handoffId, txB.handoffId);
   assert.equal(reg.getLastManual({ targetId: 'target-1', project: 'proj-A' })?.text, '交接内容-A');
@@ -139,4 +141,83 @@ test('交接事务按窗口隔离、激活后单目标原子领取、防并发�
 test('配置模型锁定为 gemini-helium-low，拒绝覆写为其他模型', () => {
   const next = mergeConfigPatch(DEFAULT_CONFIG, { predictModel: 'claude-opus-5-5-high' });
   assert.equal(next.predictModel, 'gemini-helium-low');
+});
+
+test('/api/prewarm 按功能开关节流预热，且交接推理失败时回滚不残留孤立归档文件', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cp-prewarm-'));
+  let cfg = structuredClone(DEFAULT_CONFIG);
+  const tracker = new StateTracker();
+  const allowedOrigin = 'http://127.0.0.1:54738';
+  const cid = '11111111-2222-3333-4444-555555555555';
+  const transcriptPath = join(dir, 'transcript.jsonl');
+  const { writeFileSync, readdirSync } = await import('node:fs');
+  writeFileSync(
+    transcriptPath,
+    [
+      JSON.stringify({ source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>\n实现导出优化\n</USER_REQUEST>' }),
+      JSON.stringify({ source: 'MODEL', type: 'PLANNER_RESPONSE', content: '已完成方案设计。' }),
+    ].join('\n'),
+    'utf8'
+  );
+  tracker.recordHookEvent({ conversationId: cid, hookEventName: 'PreInvocation', transcriptPath });
+
+  let prewarmCalls = 0;
+  const handoffsDir = join(dir, 'handoffs');
+  const bridge = await startBridgeServer({
+    instanceId: 'inst-2',
+    getConfig: () => cfg,
+    patchConfig: (p) => {
+      cfg = mergeConfigPatch(cfg, p);
+      return cfg;
+    },
+    stateTracker: tracker,
+    helium: {
+      getStatus: () => ({ predictWorkerActive: false }),
+      prewarmOneShotStandby: () => {
+        prewarmCalls += 1;
+        return { warmed: true, reason: 'spawned' };
+      },
+      generateHandoff: async () => {
+        throw new Error('simulated llm error');
+      },
+      resetPredictWorker: async () => {},
+      drainCleanQueue: async () => {},
+    },
+    getAllowedOrigins: () => new Set([allowedOrigin]),
+    exportsDir: join(dir, 'exports'),
+    handoffsDir,
+  });
+
+  try {
+    const base = `http://127.0.0.1:${bridge.port}`;
+    const pwOk = await fetch(`${base}/api/prewarm`, {
+      method: 'POST',
+      headers: { Origin: allowedOrigin, 'X-Agy-Cp-Token': bridge.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: 'draft' }),
+    });
+    assert.equal(pwOk.status, 200);
+    assert.equal(prewarmCalls, 1);
+
+    cfg = mergeConfigPatch(cfg, { features: { draftPolish: false } });
+    const pwDisabled = await fetch(`${base}/api/prewarm`, {
+      method: 'POST',
+      headers: { Origin: allowedOrigin, 'X-Agy-Cp-Token': bridge.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: 'draft' }),
+    });
+    const pwDisabledBody = await pwDisabled.json();
+    assert.equal(pwDisabledBody.warmed, false);
+    assert.equal(prewarmCalls, 1);
+
+    const handoffFail = await fetch(`${base}/api/handoff/create`, {
+      method: 'POST',
+      headers: { Origin: allowedOrigin, 'X-Agy-Cp-Token': bridge.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conversationId: cid, title: '测试', targetId: 't1', project: 'p1' }),
+    });
+    assert.equal(handoffFail.status, 500);
+    const leftFiles = readdirSync(handoffsDir);
+    assert.equal(leftFiles.length, 0);
+  } finally {
+    await bridge.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
