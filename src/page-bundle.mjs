@@ -1,4 +1,4 @@
-export const BUNDLE_VERSION = '1.5.4';
+export const BUNDLE_VERSION = '1.5.5';
 
 const PAGE_CSS = `
 :root,
@@ -124,6 +124,11 @@ const PAGE_CSS = `
 [data-agy-cp="progress-bar"][data-visible="1"],
 [data-agy-cp="action-banner"][data-visible="1"] {
   display: flex;
+}
+[data-main-content-body="true"][data-gwt-resizing="1"] [data-agy-cp="progress-bar"],
+[data-main-content-body="true"][data-gwt-resizing="1"] [data-agy-cp="action-banner"] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 [data-agy-cp="progress-bar"][data-stale="1"] {
   border-color: var(--agy-cp-stale-border);
@@ -1183,7 +1188,23 @@ export function buildInjectionExpression({
       return String(latestResp.textContent || '').trim().length;
     }
 
+    let lastBlockingOverlayCheckAt = 0;
+    let lastBlockingOverlayResult = false;
+
+    function isSidebarResizingActive() {
+      const mainBody = document.querySelector('[data-main-content-body="true"]');
+      return Boolean(mainBody && mainBody.getAttribute('data-gwt-resizing') === '1');
+    }
+
     function isBlockingOverlayOpen() {
+      const now = Date.now();
+      if (isSidebarResizingActive()) {
+        return lastBlockingOverlayResult;
+      }
+      if (!domDirty && now - lastBlockingOverlayCheckAt < 600) {
+        return lastBlockingOverlayResult;
+      }
+      lastBlockingOverlayCheckAt = now;
       const modals = document.querySelectorAll(
         '[role="dialog"], [aria-modal="true"], [data-testid*="lightbox"], [data-testid*="image-viewer"], [data-testid*="media-viewer"]'
       );
@@ -1191,21 +1212,27 @@ export function buildInjectionExpression({
         if (el.closest('[data-agy-cp]')) continue;
         const r = el.getBoundingClientRect();
         if (r.width >= window.innerWidth * 0.45 && r.height >= window.innerHeight * 0.45) {
+          lastBlockingOverlayResult = true;
           return true;
         }
       }
       const fixedEls = document.querySelectorAll('body > div, body > section');
       for (const el of fixedEls) {
         if (el.hasAttribute('data-agy-cp') || el.id?.includes('usage-monitor') || el.id?.includes('gwt')) continue;
+        const inlinePos = el.style?.position || '';
+        const cls = typeof el.className === 'string' ? el.className : '';
+        if (inlinePos !== 'fixed' && !/\\bfixed\\b/.test(cls)) continue;
         const cs = getComputedStyle(el);
         if (cs.position !== 'fixed') continue;
         const z = Number(cs.zIndex);
         if (!Number.isFinite(z) || z < 30) continue;
         const r = el.getBoundingClientRect();
         if (r.width >= window.innerWidth * 0.7 && r.height >= window.innerHeight * 0.7) {
+          lastBlockingOverlayResult = true;
           return true;
         }
       }
+      lastBlockingOverlayResult = false;
       return false;
     }
 
@@ -3065,6 +3092,13 @@ export function buildInjectionExpression({
           if (!disposed) {
             heartbeatTimer = setTimeout(() => void sendHeartbeat(), 5000);
           }
+        }
+        return;
+      }
+
+      if (isSidebarResizingActive()) {
+        if (!disposed) {
+          heartbeatTimer = setTimeout(() => void sendHeartbeat(), 260);
         }
         return;
       }
