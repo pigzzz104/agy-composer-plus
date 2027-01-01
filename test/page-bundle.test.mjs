@@ -910,7 +910,7 @@ test('Tab 采纳补全在异步写入提交完成前即隐藏补全，且外部�
   }
 });
 
-test('输入草稿与展开菜单按意图触发 /api/prewarm 预热，且版本号递增为 1.5.5', async () => {
+test('输入草稿与展开菜单按意图触发 /api/prewarm 预热，且版本号递增为 1.5.6', async () => {
   const env = createMockDomEnv();
   try {
     env.mountBundle();
@@ -925,7 +925,12 @@ test('输入草稿与展开菜单按意图触发 /api/prewarm 预热，且版本
 
     const styleEl = env.doc.head.querySelector('style[data-agy-cp="style"]');
     assert.ok(styleEl);
-    assert.equal(BUNDLE_VERSION, '1.5.5');
+    assert.equal(BUNDLE_VERSION, '1.5.6');
+    assert.match(styleEl.textContent, /\[data-agy-cp="bar-stack"\]\s*\{[^}]*z-index:\s*5;/);
+    assert.match(
+      styleEl.textContent,
+      /\[data-agy-cp="bar-stack"\]:has\(~ \* \[role="listbox"\]:not\(\[hidden\]\):not\(\[aria-hidden="true"\]\)\)/
+    );
     assert.match(
       styleEl.textContent,
       /\[data-agy-cp-ghost-host="1"\]\[data-agy-cp-has-lexical-placeholder="1"\]:not\(:has\(\[data-lexical-placeholder="true"\]\)\)\s+\.agy-cp-ghost/

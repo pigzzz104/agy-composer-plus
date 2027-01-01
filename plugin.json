@@ -1,7 +1,7 @@
 {
   "name": "agy-composer-plus",
   "displayName": "Composer Plus",
-  "version": "1.5.5",
+  "version": "1.5.6",
   "description": "Antigravity 对话输入与阶段增强插件：提供任务阶段与防卡死进度条、空输入框意图预测补全、草稿一键润色，以及干净 Markdown 导出与保留原始日志查阅口子的新对话交接。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

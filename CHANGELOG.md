@@ -2,6 +2,12 @@
 
 本文件记录 Composer Plus（`agy-composer-plus`）的版本演进与关键变更。`v1.0.0` 为首个稳定发行基线，后续版本号与前端注入 Bundle 版本号（`BUNDLE_VERSION`）保持一致。
 
+## v1.5.6
+
+### 进度条与斜杠命令补全弹窗层级避让
+- 将 `[data-agy-cp="bar-stack"]` 的 `z-index` 从 `12` 下调至 `5`，低于输入框包装容器的 `z-index: 10`，防止进度条与操作横幅反盖在斜杠命令或 `@` 提及补全弹窗之上。
+- 新增纯 CSS `:has()` 避让规则：当后续兄弟容器内存在可见 `[role="listbox"]`、`[role="menu"]` 或 `[contenteditable="true"][aria-expanded="true"]` 时，以 `opacity: 0` 与 `visibility: hidden` 隐藏 `bar-stack`，在不改变布局高度的前提下彻底消除半透明玻璃弹窗底部的穿字重影。
+
 ## v1.5.5
 
 ### 流式输出与侧栏动画期防重排优化

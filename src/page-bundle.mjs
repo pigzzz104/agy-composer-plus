@@ -1,4 +1,4 @@
-export const BUNDLE_VERSION = '1.5.5';
+export const BUNDLE_VERSION = '1.5.6';
 
 const PAGE_CSS = `
 :root,
@@ -69,11 +69,18 @@ const PAGE_CSS = `
   width: 100%;
   box-sizing: border-box;
   position: relative;
-  z-index: 12;
+  z-index: 5;
   flex: 0 0 auto;
 }
 [data-agy-cp="bar-stack"][data-has-visible="1"] {
   display: flex;
+}
+[data-agy-cp="bar-stack"]:has(~ * [role="listbox"]:not([hidden]):not([aria-hidden="true"])),
+[data-agy-cp="bar-stack"]:has(~ * [role="menu"]:not([hidden]):not([aria-hidden="true"])),
+[data-agy-cp="bar-stack"]:has(~ * [contenteditable="true"][aria-expanded="true"]) {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
 }
 [data-agy-cp="progress-bar"] {
   position: relative;
