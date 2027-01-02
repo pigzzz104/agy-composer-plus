@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
-import { HeliumInferenceManager, SessionLedger } from '../src/helium-worker.mjs';
+import {
+  HeliumInferenceManager,
+  purgeCliConversationArtifacts,
+  SessionLedger,
+  sweepOrphanComposerBrainDirs,
+} from '../src/helium-worker.mjs';
 
 function createMockChild(cliCid, replyMap, { splitUtf8 = false } = {}) {
   const child = new EventEmitter();
@@ -394,6 +399,146 @@ test('收到 result 立即返回不阻塞等待子进程退出，且 dispose 完
 
     assert.equal(terminateFinishedCount, 2);
     assert.equal(ledger.listAll().length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('clean 返回 0 但输出 Skipped/locked 或 .db 仍存在时保留账本，解锁重试后再彻底清理 brain 与衍生文件', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cp-clean-lock-'));
+  try {
+    const cliDataDir = join(dir, 'antigravity-cli');
+    const cid = '11111111-2222-4333-8444-555555555555';
+    const otherCid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+
+    const convsDir = join(cliDataDir, 'conversations');
+    const brainDir = join(cliDataDir, 'brain', cid, '.system_generated', 'logs');
+    const otherBrainDir = join(cliDataDir, 'brain', otherCid, '.system_generated', 'logs');
+    const presenceDir = join(cliDataDir, 'presence');
+    const annotationsDir = join(cliDataDir, 'annotations');
+    const implicitDir = join(cliDataDir, 'implicit');
+    for (const p of [convsDir, brainDir, otherBrainDir, presenceDir, annotationsDir, implicitDir]) {
+      mkdirSync(p, { recursive: true });
+    }
+    const convDb = join(convsDir, `${cid}.db`);
+    writeFileSync(convDb, 'fake-db');
+    writeFileSync(join(brainDir, 'transcript.jsonl'), '{"text":"ok"}\n');
+    writeFileSync(join(otherBrainDir, 'transcript.jsonl'), '{"text":"keep"}\n');
+    writeFileSync(join(presenceDir, `${cid}.json`), '{}');
+    writeFileSync(join(presenceDir, `${otherCid}.json`), '{}');
+    writeFileSync(join(annotationsDir, `${cid}.pbtxt`), '');
+    writeFileSync(join(implicitDir, `${cid}-meta.json`), '{}');
+
+    const ledger = new SessionLedger({
+      ledgerFile: join(dir, 'ledger.json'),
+      lockFile: join(dir, 'ledger.lock'),
+    });
+    ledger.markActive(cid, 99999999, 'predict');
+    ledger.markPendingClean(cid);
+
+    let cleanAttempt = 0;
+    const manager = new HeliumInferenceManager({
+      workerCwd: join(dir, 'cwd'),
+      cliDataDir,
+      ledger,
+      spawnAgyFn: (_args, opts) => {
+        assert.equal(opts.task, 'clean');
+        cleanAttempt += 1;
+        const c = new EventEmitter();
+        c.stdout = new PassThrough();
+        c.stderr = new PassThrough();
+        c.stdin = new PassThrough();
+        setImmediate(() => {
+          if (cleanAttempt === 1) {
+            c.stdout.write('No conversations matched.\nSkipped 1 conversation(s) locked or marked active in summaries.\n');
+            c.exitCode = 0;
+            c.emit('exit', 0);
+          } else if (cleanAttempt === 2) {
+            // 退出 0 且无 skipped 文案，但 .db 仍未删掉
+            c.stdout.write('Deleted 1 conversation.\n');
+            c.exitCode = 0;
+            c.emit('exit', 0);
+          } else {
+            rmSync(convDb, { force: true });
+            c.stdout.write('Deleted 1 conversation.\n');
+            c.exitCode = 0;
+            c.emit('exit', 0);
+          }
+        });
+        return c;
+      },
+      terminateFn: async () => {},
+    });
+
+    // 第 1 次：被锁跳过，必须保留账本且不删 brain
+    await manager.drainCleanQueue();
+    assert.equal(ledger.listAll().length, 1);
+    assert.equal(existsSync(join(cliDataDir, 'brain', cid)), true);
+
+    // 第 2 次：.db 仍在，必须保留账本且不删 brain
+    await manager.drainCleanQueue();
+    assert.equal(ledger.listAll().length, 1);
+    assert.equal(existsSync(join(cliDataDir, 'brain', cid)), true);
+
+    // 第 3 次：.db 已删，同步清掉 brain 与衍生文件并移出账本
+    await manager.drainCleanQueue();
+    assert.equal(ledger.listAll().length, 0);
+    assert.equal(existsSync(join(cliDataDir, 'brain', cid)), false);
+    assert.equal(existsSync(join(presenceDir, `${cid}.json`)), false);
+    assert.equal(existsSync(join(annotationsDir, `${cid}.pbtxt`)), false);
+    assert.equal(existsSync(join(implicitDir, `${cid}-meta.json`)), false);
+
+    // 其他会话与文件完好无损
+    assert.equal(existsSync(join(cliDataDir, 'brain', otherCid)), true);
+    assert.equal(existsSync(join(presenceDir, `${otherCid}.json`)), true);
+
+    await manager.dispose();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sweepOrphanComposerBrainDirs 仅清理无 .db 且含插件指纹的孤儿脑目录，保护用户与活跃会话', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cp-sweep-'));
+  try {
+    const cliDataDir = join(dir, 'antigravity-cli');
+    const convsDir = join(cliDataDir, 'conversations');
+    mkdirSync(convsDir, { recursive: true });
+
+    const orphanPredict = '10000000-0000-4000-8000-000000000001';
+    const orphanPolish = '10000000-0000-4000-8000-000000000002';
+    const activePredict = '10000000-0000-4000-8000-000000000003';
+    const withDbPredict = '10000000-0000-4000-8000-000000000004';
+    const userNormal = '10000000-0000-4000-8000-000000000005';
+
+    const seed = (cid, text, hasDb = false) => {
+      const logDir = join(cliDataDir, 'brain', cid, '.system_generated', 'logs');
+      mkdirSync(logDir, { recursive: true });
+      writeFileSync(join(logDir, 'transcript.jsonl'), JSON.stringify({ content: text }) + '\n');
+      if (hasDb) writeFileSync(join(convsDir, `${cid}.db`), 'db');
+    };
+
+    seed(orphanPredict, '你是 Antigravity 对话输入框的下一步意图预测器。严禁调用任何工具。');
+    seed(orphanPolish, '将下方口语草稿改写为清晰、精炼、可直接执行的中文指令。');
+    seed(activePredict, '你是 Antigravity 对话输入框的下一步意图预测器。');
+    seed(withDbPredict, '你是 Antigravity 对话输入框的下一步意图预测器。', true);
+    seed(userNormal, '帮我写一个普通的排序函数');
+
+    const res = sweepOrphanComposerBrainDirs({
+      cliDataDir,
+      activeConversationIds: new Set([activePredict]),
+    });
+
+    assert.equal(res.removed, 2);
+    assert.equal(res.failed, 0);
+    assert.equal(existsSync(join(cliDataDir, 'brain', orphanPredict)), false);
+    assert.equal(existsSync(join(cliDataDir, 'brain', orphanPolish)), false);
+    assert.equal(existsSync(join(cliDataDir, 'brain', activePredict)), true);
+    assert.equal(existsSync(join(cliDataDir, 'brain', withDbPredict)), true);
+    assert.equal(existsSync(join(cliDataDir, 'brain', userNormal)), true);
+
+    // 非 UUID 输入安全跳过
+    assert.equal(purgeCliConversationArtifacts('../escape', { cliDataDir }), true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

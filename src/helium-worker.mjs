@@ -1,8 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, rmSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { FIXED_PREDICT_MODEL } from './config-store.mjs';
-import { LEDGER_FILE, LEDGER_LOCK_FILE, WORKER_CWD_DIR } from './paths.mjs';
+import {
+  LEDGER_FILE,
+  LEDGER_LOCK_FILE,
+  resolveCliAppDataDir,
+  UUID_RE,
+  WORKER_CWD_DIR,
+} from './paths.mjs';
 import {
   atomicWriteFileSync,
   buildAgySpawnSpec,
@@ -20,6 +27,127 @@ const HANDOFF_TIMEOUT_MS = 45_000;
 const STANDBY_IDLE_TIMEOUT_MS = 120_000;
 const PREWARM_MIN_INTERVAL_MS = 3_000;
 const SPAWN_ERROR_COOLDOWN_MS = 60_000;
+const CLEAN_RETRY_DELAY_MS = 3_000;
+const COMPOSER_PROMPT_FINGERPRINTS = [
+  '你是 Antigravity 对话输入框的下一步意图预测器',
+  '将下方口语草稿改写为清晰、精炼、可直接执行的中文指令',
+  '你是开发会话交接摘要生成器',
+];
+
+function isPathInsideDir(targetPath, baseDir) {
+  const base = resolve(baseDir);
+  const target = resolve(targetPath);
+  const prefix = base.endsWith(sep) ? base : `${base}${sep}`;
+  return target.startsWith(prefix);
+}
+
+function readFileHeadUtf8(filePath, maxBytes = 4096) {
+  let fd = -1;
+  try {
+    fd = openSync(filePath, 'r');
+    const buf = Buffer.alloc(maxBytes);
+    const bytesRead = readSync(fd, buf, 0, maxBytes, 0);
+    return buf.subarray(0, bytesRead).toString('utf8');
+  } catch {
+    return '';
+  } finally {
+    if (fd >= 0) {
+      try {
+        closeSync(fd);
+      } catch {
+        // 忽略关闭异常
+      }
+    }
+  }
+}
+
+export function purgeCliConversationArtifacts(conversationId, { cliDataDir = resolveCliAppDataDir() } = {}) {
+  const cid = String(conversationId || '').trim();
+  if (!UUID_RE.test(cid) || !cliDataDir || !existsSync(cliDataDir)) {
+    return true;
+  }
+  let allRemoved = true;
+
+  const brainDir = join(cliDataDir, 'brain', cid);
+  if (isPathInsideDir(brainDir, cliDataDir) && existsSync(brainDir)) {
+    try {
+      rmSync(brainDir, { recursive: true, force: true });
+    } catch {
+      allRemoved = false;
+    }
+    if (existsSync(brainDir)) {
+      allRemoved = false;
+    }
+  }
+
+  for (const sub of ['presence', 'annotations', 'implicit']) {
+    const subDir = join(cliDataDir, sub);
+    if (!existsSync(subDir)) continue;
+    let entries;
+    try {
+      entries = readdirSync(subDir);
+    } catch {
+      continue;
+    }
+    const cidLower = cid.toLowerCase();
+    for (const name of entries) {
+      const nameLower = name.toLowerCase();
+      if (nameLower !== cidLower && !nameLower.startsWith(`${cidLower}.`) && !nameLower.startsWith(`${cidLower}-`)) {
+        continue;
+      }
+      const target = join(subDir, name);
+      if (!isPathInsideDir(target, subDir)) continue;
+      try {
+        rmSync(target, { recursive: true, force: true });
+      } catch {
+        allRemoved = false;
+      }
+      if (existsSync(target)) {
+        allRemoved = false;
+      }
+    }
+  }
+
+  return allRemoved;
+}
+
+export function sweepOrphanComposerBrainDirs({
+  cliDataDir = resolveCliAppDataDir(),
+  activeConversationIds = new Set(),
+} = {}) {
+  if (!cliDataDir) return { scanned: 0, removed: 0, failed: 0 };
+  const brainRoot = join(cliDataDir, 'brain');
+  if (!existsSync(brainRoot)) return { scanned: 0, removed: 0, failed: 0 };
+
+  const convsDir = join(cliDataDir, 'conversations');
+  let entries;
+  try {
+    entries = readdirSync(brainRoot);
+  } catch {
+    return { scanned: 0, removed: 0, failed: 0 };
+  }
+
+  let scanned = 0;
+  let removed = 0;
+  let failed = 0;
+  for (const name of entries) {
+    if (!UUID_RE.test(name)) continue;
+    if (activeConversationIds.has(name)) continue;
+    if (existsSync(join(convsDir, `${name}.db`))) continue;
+    const transcriptPath = join(brainRoot, name, '.system_generated', 'logs', 'transcript.jsonl');
+    if (!existsSync(transcriptPath)) continue;
+    scanned += 1;
+    const head = readFileHeadUtf8(transcriptPath, 4096);
+    if (!COMPOSER_PROMPT_FINGERPRINTS.some((fp) => head.includes(fp))) continue;
+    if (purgeCliConversationArtifacts(name, { cliDataDir })) {
+      removed += 1;
+    } else {
+      failed += 1;
+    }
+  }
+
+  return { scanned, removed, failed };
+}
 
 function readLedgerRaw(ledgerFile) {
   try {
@@ -180,6 +308,7 @@ export class HeliumInferenceManager {
     maxTurnsPerWorker = 20,
     idleTimeoutMs = 15 * 60 * 1000,
     workerCwd = WORKER_CWD_DIR,
+    cliDataDir = resolveCliAppDataDir(),
     platform = process.platform,
     ledger = new SessionLedger(),
     spawnAgyFn = spawnAgyProcess,
@@ -192,6 +321,7 @@ export class HeliumInferenceManager {
     this.maxTurnsPerWorker = maxTurnsPerWorker;
     this.idleTimeoutMs = idleTimeoutMs;
     this.workerCwd = workerCwd;
+    this.cliDataDir = cliDataDir;
     this.platform = platform;
     this.ledger = ledger;
     this.spawnAgyFn = spawnAgyFn;
@@ -208,6 +338,7 @@ export class HeliumInferenceManager {
     this.spawnCooldownUntilMs = 0;
     this.cleanPromise = null;
     this.cleanRequestedAgain = false;
+    this.cleanRetryTimer = null;
     this.disposed = false;
   }
 
@@ -729,6 +860,27 @@ export class HeliumInferenceManager {
     return this.runIsolatedOneShot(promptText, { task: 'handoff', timeoutMs: HANDOFF_TIMEOUT_MS, rewarm: false });
   }
 
+  sweepOrphanBrainDirs() {
+    const activeIds = new Set(this.ledger.listAll().map((item) => item?.conversationId).filter(Boolean));
+    if (this.predictWorker?.cliConversationId) activeIds.add(this.predictWorker.cliConversationId);
+    if (this.standbyOneShot?.cliConversationId) activeIds.add(this.standbyOneShot.cliConversationId);
+    return sweepOrphanComposerBrainDirs({
+      cliDataDir: this.cliDataDir,
+      activeConversationIds: activeIds,
+    });
+  }
+
+  _scheduleCleanRetry() {
+    if (this.disposed || this.cleanRetryTimer) return;
+    this.cleanRetryTimer = setTimeout(() => {
+      this.cleanRetryTimer = null;
+      if (!this.disposed) {
+        void this.drainCleanQueue();
+      }
+    }, CLEAN_RETRY_DELAY_MS);
+    this.cleanRetryTimer.unref?.();
+  }
+
   drainCleanQueue() {
     if (this.cleanPromise) {
       this.cleanRequestedAgain = true;
@@ -736,6 +888,7 @@ export class HeliumInferenceManager {
     }
     const taskPromise = (async () => {
       await Promise.resolve();
+      let hadIncomplete = false;
       try {
         do {
           this.cleanRequestedAgain = false;
@@ -744,12 +897,17 @@ export class HeliumInferenceManager {
             const ok = await this._cleanSingleConversation(item.conversationId);
             if (ok) {
               this.ledger.remove(item.conversationId);
+            } else {
+              hadIncomplete = true;
             }
           }
         } while (this.cleanRequestedAgain);
       } finally {
         if (this.cleanPromise === taskPromise) {
           this.cleanPromise = null;
+        }
+        if (hadIncomplete && !this.disposed) {
+          this._scheduleCleanRetry();
         }
       }
     })();
@@ -795,17 +953,35 @@ export class HeliumInferenceManager {
       });
       child.on('exit', (code) => {
         clearTimeout(timer);
-        if (code === 0 || /no matching|not found|0 conversation/i.test(out)) {
-          done(true);
-        } else {
+        const skippedOrLocked = /\bskipped\b|\blocked\b|marked active|in use|busy/i.test(out);
+        if (skippedOrLocked) {
           done(false);
+          return;
         }
+        const cliAccepted = code === 0 || /no matching|not found|0 conversation/i.test(out);
+        if (!cliAccepted) {
+          done(false);
+          return;
+        }
+        if (UUID_RE.test(cid) && this.cliDataDir) {
+          const convDbPath = join(this.cliDataDir, 'conversations', `${cid}.db`);
+          if (existsSync(convDbPath)) {
+            done(false);
+            return;
+          }
+        }
+        const artifactsRemoved = purgeCliConversationArtifacts(cid, { cliDataDir: this.cliDataDir });
+        done(artifactsRemoved);
       });
     });
   }
 
   async dispose() {
     this.disposed = true;
+    if (this.cleanRetryTimer) {
+      clearTimeout(this.cleanRetryTimer);
+      this.cleanRetryTimer = null;
+    }
     for (const t of this.rewarmTimers) {
       clearTimeout(t);
     }

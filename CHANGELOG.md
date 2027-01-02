@@ -2,6 +2,13 @@
 
 本文件记录 Composer Plus（`agy-composer-plus`）的版本演进与关键变更。`v1.0.0` 为首个稳定发行基线，后续版本号与前端注入 Bundle 版本号（`BUNDLE_VERSION`）保持一致。
 
+## v1.5.7
+
+### 临时预测与润色会话彻底清理
+- 修正 `HeliumInferenceManager._cleanSingleConversation` 的清理成功判定：当 `agy conversations clean` 输出 `Skipped`、`locked` 或 `marked active`，或对应 `conversations/<cid>.db` 仍存在于磁盘时，即使退出码为 `0` 也保留账本记录并在 3 秒后自动重试，避免临时会话永久滞留。
+- 在 `.db` 清理成功后同步删除 `antigravity-cli/brain/<cid>` 及其在 `presence`、`annotations`、`implicit` 中的衍生残留文件，并严格校验 UUID 与目录边界。
+- 守护进程启动回收阶段自动巡检并清理已无 `.db` 且包含插件专属提示词指纹的历史孤儿 `brain` 目录。
+
 ## v1.5.6
 
 ### 进度条与斜杠命令补全弹窗层级避让

@@ -8,9 +8,15 @@ const SRC_DIR = dirname(fileURLToPath(import.meta.url));
 export const PLUGIN_ROOT = dirname(SRC_DIR);
 export const PLUGIN_MANIFEST_FILE = join(PLUGIN_ROOT, 'plugin.json');
 
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function resolveGeminiBaseDir(env = process.env, homeDir = homedir()) {
   const override = String(env?.ANTIGRAVITY_GEMINI_DIR || '').trim();
   return override || join(homeDir, '.gemini');
+}
+
+export function resolveCliAppDataDir(env = process.env, homeDir = homedir()) {
+  return join(resolveGeminiBaseDir(env, homeDir), 'antigravity-cli');
 }
 
 export function resolveDataDir(env = process.env, homeDir = homedir()) {
@@ -71,7 +77,7 @@ export function expandUserPath(rawPath, homeDir = homedir()) {
 
 export function resolveTranscriptCandidates(conversationId, env = process.env, homeDir = homedir()) {
   const cid = String(conversationId || '').trim();
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cid)) {
+  if (!UUID_RE.test(cid)) {
     return [];
   }
   const base = resolveGeminiBaseDir(env, homeDir);

@@ -453,7 +453,13 @@ export async function startDaemon() {
     process.stdin.resume();
   }
 
-  void helium.drainCleanQueue();
+  void helium.drainCleanQueue().then(() => {
+    try {
+      helium.sweepOrphanBrainDirs();
+    } catch {
+      // 忽略启动期孤儿目录巡检异常
+    }
+  });
   await syncTargets();
 }
 

@@ -1,4 +1,4 @@
-export const BUNDLE_VERSION = '1.5.6';
+export const BUNDLE_VERSION = '1.5.7';
 
 const PAGE_CSS = `
 :root,
